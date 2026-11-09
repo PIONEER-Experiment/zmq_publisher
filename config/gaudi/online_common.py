@@ -104,7 +104,10 @@ def configure_online_pipeline(
     headers = PIHeaderSvc()
     services = [headers]
     if _environment_flag("PIONEER_GAUDI_MUSIP_DEMO_GEOMETRY", False):
-        services.append(PIMusipDemoGeometrySvc("PIMusipDemoGeometrySvc"))
+        # PITMidasMusip requests IPIGeometrySvc by this conventional service
+        # name. The demo implementation supplies only the synthetic channel
+        # maps and transforms needed by the bundled simulator.
+        services.append(PIMusipDemoGeometrySvc("PIGeometrySvc"))
 
     # Gaudi executes TopAlg in this order for each selected event. OutStream
     # runs afterward and completes the publisher's synchronous request.

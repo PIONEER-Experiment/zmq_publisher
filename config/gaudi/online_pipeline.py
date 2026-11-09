@@ -10,6 +10,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import os
+
 from online_common import PublicationStage, configure_online_pipeline
 from online_dqm.PIONEER_TB_ONLINE_DQMConf import (
     PIAOnlineAtarSampicAmplitudeByChannel,
@@ -156,10 +158,20 @@ publication_stages = [
     ),
 ]
 
+musip_decoder = PITMidasMusip("Musip")
+if os.environ.get("PIONEER_GAUDI_MUSIP_DEMO_GEOMETRY", "0").lower() in {
+    "1", "true", "yes", "on"
+}:
+    # The self-contained simulator has no run-conditions database. Use the
+    # documented escape hatch for the pixel mask and a representative coarse
+    # shift so decoder initialization remains independent of conditions.
+    musip_decoder.applyPixelMask = False
+    musip_decoder.coarseShift = 14
+
 configure_online_pipeline(
     decoding_tools=[
         PITMidasSampic("Sampic"),
-        PITMidasMusip("Musip"),
+        musip_decoder,
         PITMidasHDSoc("HDSoc"),
         PITMidasWFD5("WFD5"),
     ],

@@ -122,7 +122,7 @@ apptainer exec --cleanenv \
             -DBUILD_MC=OFF -DBUILD_DER=OFF -DBUILD_REC=ON \
             -DBUILD_TESTBEAM=ON -DBUILD_TESTING=OFF
         cmake --build /publisher/.artifacts/gaudi-sidecar/build --parallel $JOBS \
-            --target PiGaudiSharedSvc PIONEER_MIDAS_READER PIONEER_TB_ONLINE_DQM
+            --target PiGaudiSharedSvc pi_testbeam_services PIONEER_MIDAS_READER PIONEER_TB_ONLINE_DQM
         cmake -E remove_directory /publisher/.artifacts/gaudi-sidecar/install
         cmake -E make_directory /publisher/.artifacts/gaudi-sidecar/install/lib
         cmake -E make_directory /publisher/.artifacts/gaudi-sidecar/install/python
@@ -143,6 +143,9 @@ apptainer exec --cleanenv \
             /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/pi_midas/libPIONEER_MIDAS_DATA_rdict.pcm \
             /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/pi_midas/libPIONEER_MIDAS_DATA.rootmap \
             /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/pi_midas/PIONEER_MIDAS_READER.components \
+            /publisher/.artifacts/gaudi-sidecar/install/lib/
+        cp -a /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/libpi_testbeam_services.so \
+            /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/pi_testbeam_services.components \
             /publisher/.artifacts/gaudi-sidecar/install/lib/
         cp -a /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/online_dqm/libPIONEER_TB_ONLINE_DQM.so \
             /publisher/.artifacts/gaudi-sidecar/build/reco_testbeam/online_dqm/PIONEER_TB_ONLINE_DQM.components \
