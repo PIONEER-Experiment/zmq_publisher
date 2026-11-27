@@ -29,6 +29,7 @@ add_library(zmq_publisher_gaudi_extension MODULE
   register_plugin.cpp
   src/gaudi_processor.cpp
   src/gaudi_processor_config.cpp
+  src/control/publisher_control.cpp
   src/sidecar_process.cpp
 )
 

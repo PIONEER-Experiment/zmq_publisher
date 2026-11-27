@@ -17,7 +17,7 @@ public:
     SampicPayloadGenerator();
     explicit SampicPayloadGenerator(SampicSimulationMode mode);
     SampicPayloadGenerator(SampicSimulationMode mode, bool online_dqm_mode,
-                           bool builder_mode = true, unsigned dummy_every = 0, unsigned periodic_groups = 3);
+                           bool builder_mode = true, unsigned dummy_every = 0, unsigned periodic_groups = 3, bool full_occupancy = false);
 
     [[nodiscard]] std::string_view detector_name() const noexcept override;
     [[nodiscard]] std::vector<DetectorBank> generate(std::size_t requested_payload_bytes,
@@ -29,6 +29,7 @@ private:
     bool builder_mode_;
     unsigned dummy_every_;
     unsigned periodic_groups_;
+    bool full_occupancy_;
 };
 
 } // namespace zmq_publisher::benchmarks

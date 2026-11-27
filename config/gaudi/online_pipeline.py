@@ -40,6 +40,9 @@ from pi_midas.PIONEER_MIDAS_READERConf import (
 )
 
 
+# Explicit simulator geometry fixture; the ordinary demo remains two FEBs/crate.
+full_sampic_occupancy = os.environ.get("PIONEER_GAUDI_SAMPIC_FULL_OCCUPANCY", "0") == "1"
+
 # Add ordinary Gaudi reconstruction and monitoring algorithms here in their
 # required execution order. Every event passes through these stages after the
 # applicable banks have been unpacked.
@@ -53,13 +56,13 @@ analysis_stages = [
     ),
     PIAOnlineAtarSampicFeatures(
         "AtarSampicFeatures",
-        FrontendBoardsPerCrate=2,
+        FrontendBoardsPerCrate=4 if full_sampic_occupancy else 2,
         SamplePeriodNanoseconds=0.3125,
         NegativePolarity=True,
         ConstantFraction=0.5,
-        Channels=256,
+        Channels=512 if full_sampic_occupancy else 256,
         StripsPerLayer=32,
-        Layers=8,
+        Layers=16 if full_sampic_occupancy else 8,
         TimeGroupGapNanoseconds=12.0,
     ),
 ]

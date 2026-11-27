@@ -127,3 +127,19 @@ TEST_CASE("Dense SAMPIC windows honor the compact-hit capacity") {
     CHECK(bank(banks, "BD00").bytes.size() == 28 + 200 * 188);
     CHECK_THROWS_AS(SampicPayloadGenerator(SampicSimulationMode::periodic_readout, true, true, 0, 0), std::invalid_argument);
 }
+
+TEST_CASE("Full SAMPIC occupancy covers all 512 channel identities across two crates") {
+    SampicPayloadGenerator generator(SampicSimulationMode::periodic_readout, true, true, 0, 3,
+                                     true);
+    const auto banks = generator.generate(512 * 188, 1);
+    const auto& data = bank(banks, "BD00").bytes;
+    REQUIRE(read<uint32_t>(data, 8) == 512);
+    std::set<unsigned> channels;
+    for (unsigned i = 0; i < 512; ++i) {
+        const auto offset = 28 + i * 188;
+        channels.insert(read<uint16_t>(data, offset) * 256 + read<uint8_t>(data, offset + 2) * 64 +
+                        read<uint8_t>(data, offset + 3));
+    }
+    CHECK(channels.size() == 512);
+    CHECK(*channels.rbegin() == 511);
+}

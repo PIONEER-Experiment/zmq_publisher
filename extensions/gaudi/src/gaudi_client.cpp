@@ -218,7 +218,7 @@ std::vector<GaudiResponse> GaudiClient::process_batch(
         for (const auto& event : events) {
             const auto request_id = next_request_id_++;
             const RequestHeader request{
-                kRequestMagic, request_id, event.size, event.publish ? kPublishFlag : 0};
+                kRequestMagic, request_id, event.size, (event.publish ? kPublishFlag : 0) | (event.control ? 2ULL : 0ULL)};
             const auto request_started = std::chrono::steady_clock::now();
             send_all(socket_, &request, sizeof(request), deadline);
             send_all(socket_, event.data, event.size, deadline);

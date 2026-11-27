@@ -54,6 +54,8 @@ endif()
 if(TARGET zmq_publisher_gaudi_client)
   target_link_libraries(zmq_publisher_tests PRIVATE zmq_publisher_gaudi_client)
   target_sources(zmq_publisher_tests PRIVATE
+    publisher_control_test.cpp
+    ${PROJECT_SOURCE_DIR}/extensions/gaudi/src/control/publisher_control.cpp
     ${PROJECT_SOURCE_DIR}/extensions/gaudi/src/gaudi_processor_config.cpp
   )
 endif()

@@ -33,6 +33,7 @@ struct GaudiEventRequest {
     const std::byte* data = nullptr;
     std::size_t size = 0;
     bool publish = false;
+    bool control = false;
 };
 
 class GaudiClient {

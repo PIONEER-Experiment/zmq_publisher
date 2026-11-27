@@ -60,6 +60,10 @@
               "launcher": "${ZMQ_PUBLISHER_ROOT}/extensions/gaudi/scripts/run_sidecar.sh",
               "job-options": "${ZMQ_PUBLISHER_ROOT}/config/gaudi/online_demo.py",
               "startup-timeout-ms": 60000
+            },
+            "control": {
+              "port": 8090,
+              "reset-on-run": true
             }
           }
         }

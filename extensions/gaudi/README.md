@@ -133,8 +133,8 @@ separate events into one MIDAS buffer without event building:
 - WFD5: `CRxx`.
 
 Missing detector banks are normal. Begin-run events update `PIODBHeader` and
-publish one `pioneer-midas-odb-v1` control product; end-run events are only
-acknowledged. A requested publication contains bounded `dqm-waveform-v1`
+publish a `pioneer-midas-odb-v1` control product plus reset products when
+automatic reset is enabled; end-run events force a final monitoring snapshot. A requested publication contains bounded `dqm-waveform-v1`
 products for detector data present in the current event and, when enabled, one
 `dqm-histogram-v1` cumulative histogram product.
 
@@ -192,3 +192,73 @@ attributes under `gaudi.total.algorithm-total-timing-ns.*`,
 `gaudi.total.processed-bank-counts.<bank-name>`.
 These totals include non-publishing events; subtract snapshots to measure
 aggregate stage costs rather than profiling only expensive publication requests.
+
+## Publisher operator panel and run lifecycle
+
+The operator panel belongs to this publisher process, separate from the MIDAS
+DQM page and gateway. Enable it in a `midas-gaudi` processor's configuration:
+
+```json
+"control": { "port": 8090, "reset-on-run": true }
+```
+
+Open **http://127.0.0.1:8090/** on the publisher host. The demo enables it by
+default. Omit `control.port` (or use zero) to disable HTTP; automatic run reset
+still defaults on. Use a different port for another instance. For remote use,
+forward this loopback port through SSH. The panel cannot bind to a public
+interface; writes require the per-instance page token and same-origin requests.
+No write API is added to the gateway or MIDAS dashboard.
+
+Supported live controls are publication cadence (`every-ms` / `every-events`),
+`reset-on-run`, and manual histogram reset. Changes are queued and acknowledged
+only after the publisher applies them between processing batches. At least one
+publication trigger must stay enabled. Reset works while the DAQ is stopped.
+The toggle lasts for this publisher session; use the JSON setting to change its
+startup default. Geometry, sampling period, algorithm selection, binning, and
+calibration configuration still require a pipeline restart.
+
+MIDAS START (priority 100) and STOP (priority 900) create ordered barriers after
+all previously received data, including draining available MIDAS events at STOP.
+The receiver dependency must support optional transition callbacks. An attached
+publisher also loads the current run's ODB before processing its queued data.
+STOP forces a final publication and leaves it visible. With the default policy,
+START resets histogram counts and ATAR accumulators/history before new-run data;
+pause/resume do not reset. Turning the policy off accumulates across runs.
+Manual reset uses the same operation. Booked histogram axes remain unchanged;
+unbooked adaptive-range calibration samples are cleared. Histogram handles stay
+valid and slot-local pending fills are drained before resetting ROOT objects.
+
+The sidecar tags products with a process-instance/reset-generation epoch and
+emits `pioneer-dqm-reset-v1`. The gateway clears retained monitoring views and
+histogram baselines on a newer epoch and rejects older-generation snapshots.
+All components must be updated together for the control protocol (request flag
+2) and `IPIMidasOnlineSvc` interface v3. A reset affects the monitoring namespace
+served by this gateway; use separate gateways for independent pipelines.
+
+### Selecting histograms and publication modes
+
+The panel is a control/status view: run state, publication cadence/freshness,
+receiver queue depth and dropped events are shown as cards. Connection details
+are collapsed by default. Publication mode is selected explicitly: **Time
+interval**, **Event count** (received MIDAS data events), or **Whichever comes
+first**. Only applicable positive-value fields are displayed. These modes map to
+the existing `every-ms` / `every-events` configuration; zero is an internal
+"disabled trigger" value, not an operator setting shown by the panel.
+
+The histogram list comes from Gaudi registration, not from the DQM viewer:
+`PIOnlineHistogramSvc` supplies booked ROOT histogram paths, and cumulative ATAR
+algorithms expose named reset hooks. Search and select targets, then use **Reset
+selected**; **Reset all monitoring** still clears all histograms/history. The list
+refreshes while the operator page is open, and **Refresh list** requests it now.
+A histogram appears after it has been booked (adaptive histograms book after
+range calibration). Live settings still require **Apply settings**.
+
+Selected resets preserve the global monitoring epoch and other histograms,
+monitoring views and baselines. Per-target `reset-generation` fields and scoped
+reset markers keep earlier snapshots from restoring cleared data. Unknown target
+IDs reject the entire selection. Full resets still advance the global epoch.
+The operator API supports `POST /api/reset` with `{"targets":["histogram:PATH",
+"atar:occupancy"]}`; an empty object resets all. `POST /api/catalog` refreshes
+registration, and `GET /api/targets` reads its cached list. Writes require the
+page token as before. Command receipts are bounded and identified individually,
+so catalog refreshes cannot hide a failed operator command.

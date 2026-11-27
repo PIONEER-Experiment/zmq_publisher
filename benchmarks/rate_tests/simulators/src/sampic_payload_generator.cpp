@@ -148,13 +148,16 @@ SampicPayloadGenerator::SampicPayloadGenerator()
     : SampicPayloadGenerator(mode_from_environment(), dqm_mode_from_environment(),
                              wire::builder_mode(),
                              wire::number("ZMQ_RATE_TEST_DUMMY_CUT_EVERY", 0, 1000000),
-                             wire::number("ZMQ_RATE_TEST_SAMPIC_GROUPS", 3, 1000)) {}
+                             wire::number("ZMQ_RATE_TEST_SAMPIC_GROUPS", 3, 1000),
+                             wire::number("ZMQ_RATE_TEST_SAMPIC_FULL_OCCUPANCY", 0, 1)) {}
 SampicPayloadGenerator::SampicPayloadGenerator(SampicSimulationMode mode)
     : SampicPayloadGenerator(mode, false) {}
 SampicPayloadGenerator::SampicPayloadGenerator(SampicSimulationMode mode, bool online_dqm_mode,
-                                               bool builder_mode, unsigned dummy_every, unsigned periodic_groups)
+                                               bool builder_mode, unsigned dummy_every, unsigned periodic_groups, bool full_occupancy)
     : mode_(mode), online_dqm_mode_(online_dqm_mode), builder_mode_(builder_mode),
-      dummy_every_(dummy_every), periodic_groups_(periodic_groups) {
+      dummy_every_(dummy_every), periodic_groups_(periodic_groups), full_occupancy_(full_occupancy) {
+    if (full_occupancy && !builder_mode)
+        throw std::invalid_argument("Full two-crate occupancy requires builder mode");
     if (!periodic_groups || periodic_groups > 1000)
         throw std::invalid_argument("SAMPIC periodic groups must be in 1..1000");
     if (mode == SampicSimulationMode::vendor_passthrough)
@@ -170,7 +173,10 @@ std::vector<DetectorBank> SampicPayloadGenerator::generate(std::size_t requested
     const auto capacity =
         std::clamp<std::size_t>(requested_payload_bytes / (builder_mode_ ? 188 : 186), 1, 40000);
     std::vector<OnlineAtarHit> hits;
-    if (online_dqm_mode_) {
+    if (full_occupancy_) {
+        for (size_t i = 0; i < std::min<size_t>(512, capacity); ++i)
+            hits.push_back({int(i / 32), int(i % 32), double(sequence) * 10000 + double(i % 8), 1});
+    } else if (online_dqm_mode_) {
         if (mode_ == SampicSimulationMode::periodic_readout) {
             // A readout window may contain several hardware-time groups.
             for (unsigned phase = 0; phase < periodic_groups_ && hits.size() < capacity; ++phase) {
@@ -213,13 +219,14 @@ std::vector<DetectorBank> SampicPayloadGenerator::generate(std::size_t requested
     for (size_t i = 0; i < hits.size(); ++i) {
         const auto& hit = hits[i];
         const int global = hit.layer * 32 + hit.strip;
-        // Two crates, each with two 64-channel FEBs.
-        const uint16_t crate = global / 128;
+        // Normal geometry fixture uses two FEBs/crate; full occupancy exercises four.
+        const unsigned channels_per_crate = full_occupancy_ ? 256 : 128;
+        const uint16_t crate = global / channels_per_crate;
         ++per_crate[crate];
         if (rejected)
             continue;
         SHit record;
-        record.board = (global % 128) / 64;
+        record.board = (global % channels_per_crate) / 64;
         record.channel = global % 64;
         record.hit = i;
         record.sampic = record.channel / 16;
