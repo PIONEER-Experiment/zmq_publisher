@@ -9,7 +9,7 @@ Six frontend selections are available:
 - `raw` (default) emits an arbitrary `DATA` bank for transport-only tests;
 - `sampic` emits mode-correct SAMPIC data, metadata, timing, and trigger banks;
 - `musip` emits normalized `Hddd` MuPix and MuTRIG hit banks;
-- `hdsoc` emits valid `HDxx` event and `HTxx` timing banks;
+- `hdsoc` emits builder `HB00`, `HC00`, and `HS00` banks by default;
 - `wfd5` emits valid `CRxx` AMC/channel/waveform/trailer payloads;
 - `all` runs all four detector frontends concurrently into one MIDAS buffer.
 
@@ -24,17 +24,54 @@ live views change without the signal wandering across the trace. The MuSiP
 fixture applies the same shape to its hit-energy sequence; it remains hit data,
 not a fabricated ADC bank. Runs remain reproducible.
 
-The SAMPIC fixture defaults to `time_grouping` (`SD`, `SH`, `ST`, and `SC`).
-Select another real collector contract before launching it with:
+The detector fixtures default to **builder output** (`ZMQ_RATE_TEST_BANK_MODE=builder`):
+
+- SAMPIC: `BD00` v4 (28-byte header, 188-byte crate-tagged compact hits),
+  `BC00`, `BS00` (topology disabled, dummy optional), `BT00` and `BT01`.
+  ADC-corrected waveform words use 0.1 mV units. The default
+  `ZMQ_RATE_TEST_SAMPIC_MODE=periodic_readout` window can contain several hardware
+  time groups; `time_grouping` instead emits a single group with hardware-time bounds.
+- HDSoC: `HB00`, `HC00`, `HS00`, two boards and three complete source events per
+  readout window. The board with two source events alternates each cycle, and
+  both of its sources carry the same HT cycle measurement. Physical window
+  positions assemble 1–61 windows; logical positions deliberately remain zero
+  to exercise firmware 957 compatibility. ADC words retain network byte order.
+- `ZMQ_RATE_TEST_DUMMY_CUT_EVERY=N` enables the dummy selection; `0` disables it.
+  SAMPIC removes all hits from every Nth cycle. HDSoC removes source events
+  according to their deterministic synthetic ordinal. Envelopes remain present
+  when all data are removed; summaries account for input and removed data.
+- `ZMQ_RATE_TEST_HDSOC_WINDOWS=8` selects windows per waveform (1..61). Each window
+  contributes 32 samples, so 61 windows gives 1,952 samples per waveform.
+
+Set `ZMQ_RATE_TEST_BANK_MODE=frontend` for standalone frontend contracts:
+SAMPIC `SDC1` compact `SD00`, metadata v2 `SH00`, `ST00` and `SC00`; HDSoC
+`HD00`/`HT00`. External-gated SAMPIC uses `SG00` instead of `SC00`.
+Vendor raw transport is not simulated; the former `vendor_passthrough` fixture
+was not a real vendor transport bank and is now rejected.
+
+`Payload Bytes` is an approximate waveform budget. Complete waveforms, multiple
+source headers and diagnostic banks can make the actual size larger. The frontend
+checks the full aligned serialized size before writing any banks. Timing duration
+fields are zero synthetic placeholders, not measured DAQ performance.
+
+These fixtures simulate **final banks**, not UDP acquisition, frontend buffers or
+an actual event-builder process. All four demo detectors still use MIDAS event ID
+42 and `SYSTEM` for the existing multiplexed publisher filter; real DAQ event IDs
+and per-board routing must be configured separately.
+
+The pinned DQM bundle currently needs the builder-aware unpacker changes plus
+updates to its online analysis/publication algorithms before its full dashboard
+can consume these formats. An old decoder's null fallback can silently ignore
+unknown builder banks. Selecting `frontend` does not restore the obsolete float
+SAMPIC format.
+
+Simulator-only example (no Gaudi extension required to start the frontends):
 
 ```sh
-export ZMQ_RATE_TEST_SAMPIC_MODE=external_gated_trigger  # SD, SH, ST, SG
-# or: default, time_grouping, vendor_passthrough
+python3 benchmarks/rate_tests/run_midas_demo.py \
+  --midas-root "$MIDASSYS" --bank-mode builder \
+  --sampic-mode periodic_readout --hdsoc-windows 61 --dummy-cut-every 0
 ```
-
-`vendor_passthrough` emits `SD`, `SH`, `ST`, and `SV`. These modes intentionally
-do not combine mutually exclusive `SG`, `SV`, and collector-timing contracts in
-one synthetic event.
 
 For the interactive four-process MIDAS/publisher/gateway/web demo, use
 `run_midas_demo.py` as documented in the top-level README. It stores only the
@@ -150,3 +187,13 @@ python3 benchmarks/rate_tests/run_rate_tests.py \
   --events-per-retrieval 512 \
   --scenario 1KiB_1kHz_batch512:1024:1000
 ```
+
+### Dense waveform fixtures and replay benchmarking
+
+The detector simulator executables also accept these environment variables, inherited by `run_midas_demo.py`:
+
+- `ZMQ_RATE_TEST_SAMPIC_GROUPS=64`: hardware-time groups per periodic SAMPIC window (default 3, range 1–1000). The requested payload still caps compact hit count. For example, 37,600 requested bytes allow 200 64-sample builder waveforms.
+- `ZMQ_RATE_TEST_WFD5_SAMPLES=256`: fixed samples per WFD5 waveform (multiple of 8, up to 131,064). Default 0 retains the original variable-length waveform generation. With 256 samples, 211,272 requested bytes produce 400 complete waveforms.
+- `ZMQ_RATE_TEST_REPLAY_POOL=16`: pre-generate a pool of complete bank sets at begin-of-run and replay them (default 0, disabled; maximum 64). This removes fresh synthetic pulse computation from downstream throughput measurements. It repeats detector timestamps, cycle IDs and cut summaries; only the RTIM emission sequence/host clocks advance. Use this for decoder/DQM rate tests, not collector correctness or timing accumulation. Each cached event is size checked, and the pool is cleared at every begin-of-run.
+
+Always distinguish the source's actual emission rate from its requested rate, and fresh-generation performance from replay performance. Count waveforms/hits in the generated banks; MIDAS event rate alone is not detector throughput.

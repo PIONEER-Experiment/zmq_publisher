@@ -1,5 +1,6 @@
 #include "hdsoc_payload_generator.h"
 #include "synthetic_signal.h"
+#include "simulator_bank_format.h"
 
 #include <algorithm>
 #include <array>
@@ -55,94 +56,132 @@ struct TimeData {
 };
 #pragma pack(pop)
 
-template <typename Value>
-void append(std::vector<std::byte>& output, const Value& value) {
+template <typename Value> void append(std::vector<std::byte>& output, const Value& value) {
     const auto old_size = output.size();
     output.resize(old_size + sizeof(Value));
     std::memcpy(output.data() + old_size, &value, sizeof(Value));
 }
 
-}  // namespace
+} // namespace
 
-std::string_view HdsocPayloadGenerator::detector_name() const noexcept {
-    return "hdsoc";
+HdsocPayloadGenerator::HdsocPayloadGenerator()
+    : HdsocPayloadGenerator(wire::builder_mode(),
+                            wire::number("ZMQ_RATE_TEST_HDSOC_WINDOWS", 8, 61),
+                            wire::number("ZMQ_RATE_TEST_DUMMY_CUT_EVERY", 0, 1000000)) {}
+HdsocPayloadGenerator::HdsocPayloadGenerator(bool builder_mode, unsigned windows,
+                                             unsigned dummy_every)
+    : builder_mode_(builder_mode), windows_(windows), dummy_every_(dummy_every) {
+    if (!windows || windows > 61)
+        throw std::invalid_argument("HDSoC windows must be 1..61");
+    if (!builder_mode && dummy_every)
+        throw std::invalid_argument("Dummy selection requires builder mode");
 }
-
-std::vector<DetectorBank> HdsocPayloadGenerator::generate(
-    std::size_t requested_payload_bytes,
-    std::uint64_t sequence) const {
-    constexpr std::size_t fixed_bytes = sizeof(EventHeader) + sizeof(EventFooter);
-    const auto usable = requested_payload_bytes > fixed_bytes
-        ? requested_payload_bytes - fixed_bytes
-        : sizeof(Packet);
-    const auto packet_count = std::clamp<std::size_t>(
-        usable / sizeof(Packet), 1, std::numeric_limits<std::uint16_t>::max());
-
-    EventHeader header{
-        0xbbbb,
-        0,
-        static_cast<std::uint32_t>(sequence),
-        static_cast<std::uint32_t>(sequence),
-        0,
-        0,
-        1'000'000'000U,
-        sizeof(Packet),
-        std::numeric_limits<std::uint64_t>::max(),
-        static_cast<std::uint8_t>(std::min<std::size_t>(
-            0xff, (packet_count + 63) / 64)),
-        static_cast<std::uint16_t>(packet_count),
-    };
-    DetectorBank data{{'H', 'D', '0', '0', '\0'}, {}};
-    data.bytes.reserve(fixed_bytes + packet_count * sizeof(Packet));
-    append(data.bytes, header);
-    for (std::size_t index = 0; index < packet_count; ++index) {
-        const auto channel = index % 64;
-        const auto window = index / 64;
-        Packet packet{};
-        packet.packet_header = 0xaaaa;
-        packet.channel = static_cast<std::uint8_t>(channel);
-        packet.trigger_time = static_cast<std::uint32_t>(sequence);
-        packet.logical_position = static_cast<std::uint16_t>(window);
-        packet.window_position = static_cast<std::uint16_t>(window);
-        packet.parser_index = static_cast<std::uint16_t>(index);
-        packet.packet_footer = 0xffff;
-        const auto signal_seed = SyntheticSignal::seed(0x4844534f43ULL, sequence, channel);
-        const auto onset = 8.0 + SyntheticSignal::trigger_jitter(signal_seed, 0.75);
-        const auto rise_time = 0.65 + 0.35 * SyntheticSignal::uniform(signal_seed + 1U);
-        const auto decay_time = 4.0 + 2.0 * SyntheticSignal::uniform(signal_seed + 2U);
-        const auto amplitude = 100.0 + 700.0 * SyntheticSignal::uniform(signal_seed + 3U);
-        for (std::size_t sample = 0; sample < packet.trace.size(); ++sample) {
-            const auto waveform_sample = window * packet.trace.size() + sample;
-            const auto value = 2048.0 +
-                SyntheticSignal::noise(
-                    SyntheticSignal::seed(
-                        0x4844534f43ULL, sequence, channel, waveform_sample), 8.0) +
-                SyntheticSignal::double_exponential_pulse(
-                    waveform_sample, onset, rise_time, decay_time, amplitude);
-            // The HDSoC payload stores ADC words in network byte order; the
-            // shared unpacker converts each sample back to host order.
-            packet.trace[sample] = htobe16(static_cast<std::uint16_t>(
-                std::clamp(value, 0.0, 4095.0)));
+std::string_view HdsocPayloadGenerator::detector_name() const noexcept { return "hdsoc"; }
+std::vector<DetectorBank> HdsocPayloadGenerator::generate(std::size_t requested_payload_bytes,
+                                                          uint64_t sequence) const {
+    const uint64_t start = sequence * 1000000, end = start + 1000000;
+    // Different source-event multiplicity each cycle, but one timing measurement per board/cycle.
+    const unsigned source_count = builder_mode_ ? 3 : 1;
+    const auto per_source = requested_payload_bytes / source_count;
+    const unsigned channels = std::clamp<std::size_t>(per_source / (80 * windows_), 1, 32);
+    const unsigned packets = channels * windows_;
+    wire::HBuilder header;
+    header.start = start;
+    header.end = end;
+    wire::HCollector collector;
+    collector.cycle = sequence;
+    collector.start = start;
+    collector.end = end;
+    wire::HSelection selection;
+    selection.cycle = sequence;
+    std::strcpy(selection.cut.id, "dummy");
+    selection.cut.enabled = dummy_every_ != 0;
+    selection.cut.priority = 200;
+    std::vector<std::byte> sources;
+    std::vector<DetectorBank> standalone;
+    for (unsigned board = 0; board < (builder_mode_ ? 2u : 1u); ++board) {
+        const unsigned events = builder_mode_ ? 1 + ((sequence + board) % 2) : 1;
+        const TimeData timing{sequence, start, 0, 0, 0, 0, uint64_t(events) * (38 + packets * 80),
+                              0};
+        for (unsigned event = 0; event < events; ++event) {
+            const bool rejected =
+                dummy_every_ && (sequence * 4 + board * 2 + event + 1) % dummy_every_ == 0;
+            ++collector.input_events;
+            collector.input_packets += packets;
+            if (selection.cut.enabled) {
+                ++selection.cut.evaluated;
+                selection.cut.input += packets;
+            }
+            if (rejected) {
+                ++selection.cut.modified;
+                selection.cut.removed += packets;
+                continue;
+            }
+            ++header.sources;
+            header.packets += packets;
+            ++collector.output_events;
+            collector.output_packets += packets;
+            EventHeader h{0xbbbb,
+                          0,
+                          uint32_t(sequence * 4 + board * 2 + event),
+                          uint32_t(sequence),
+                          0,
+                          0,
+                          250000000,
+                          sizeof(Packet),
+                          (uint64_t(1) << channels) - 1,
+                          uint8_t(windows_),
+                          uint16_t(packets)};
+            DetectorBank data{{'H', 'D', '0', '0', '\0'}, {}};
+            append(data.bytes, h);
+            for (unsigned channel = 0; channel < channels; ++channel)
+                for (unsigned window = 0; window < windows_; ++window) {
+                    Packet packet{};
+                    packet.packet_header = 0xaaaa;
+                    packet.channel = channel;
+                    packet.trigger_time = uint32_t(sequence * 10000 + event * 100);
+                    packet.logical_position = 0; // Firmware 957.
+                    packet.window_position = window;
+                    packet.parser_index = channel * windows_ + window;
+                    packet.packet_footer = 0xffff;
+                    const auto seed = SyntheticSignal::seed(0x4844534f43ULL + board,
+                                                            sequence * 2 + event, channel);
+                    const auto rise = std::min(6.0, double(windows_)), fall = rise * 6;
+                    const auto onset = windows_ * 16 - std::min(24u, windows_ * 4) +
+                                       SyntheticSignal::trigger_jitter(seed, 2);
+                    for (unsigned sample = 0; sample < 32; ++sample) {
+                        const auto index = window * 32 + sample;
+                        const auto value =
+                            1800 + channel + SyntheticSignal::noise(seed + index, 3) +
+                            SyntheticSignal::double_exponential_pulse(index, onset, rise, fall,
+                                                                      480);
+                        packet.trace[sample] =
+                            htobe16(uint16_t(std::clamp(std::lround(value), 0l, 4095l)));
+                    }
+                    append(data.bytes, packet);
+                }
+            append(data.bytes, EventFooter{0xeeee});
+            DetectorBank ht{{'H', 'T', '0', '0', '\0'}, {}};
+            append(ht.bytes, timing);
+            if (builder_mode_) {
+                wire::append(sources,
+                             wire::HSource{uint16_t(board), 0, uint32_t(data.bytes.size()), 64});
+                wire::append_bytes(sources, data.bytes);
+                wire::append_bytes(sources, ht.bytes);
+            } else {
+                standalone.push_back(std::move(data));
+                standalone.push_back(std::move(ht));
+            }
         }
-        append(data.bytes, packet);
     }
-    append(data.bytes, EventFooter{0xeeee});
-
-    const auto timestamp = std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
-    const TimeData timing{
-        sequence,
-        static_cast<std::uint64_t>(timestamp),
-        0.0,
-        0.0,
-        0.0,
-        0.0,
-        static_cast<std::uint64_t>(data.bytes.size()),
-        0.0,
-    };
-    DetectorBank time{{'H', 'T', '0', '0', '\0'}, {}};
-    append(time.bytes, timing);
-    return {std::move(data), std::move(time)};
+    if (!builder_mode_)
+        return standalone;
+    DetectorBank hb{{'H', 'B', '0', '0', '\0'}, {}}, hc{{'H', 'C', '0', '0', '\0'}, {}},
+        hs{{'H', 'S', '0', '0', '\0'}, {}};
+    wire::append(hb.bytes, header);
+    wire::append_bytes(hb.bytes, sources);
+    wire::append(hc.bytes, collector);
+    wire::append(hs.bytes, selection);
+    return {std::move(hb), std::move(hc), std::move(hs)};
 }
-
-}  // namespace zmq_publisher::benchmarks
+} // namespace zmq_publisher::benchmarks

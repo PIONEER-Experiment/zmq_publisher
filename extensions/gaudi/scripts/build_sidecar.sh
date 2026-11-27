@@ -78,6 +78,30 @@ if [[ ! -f "$SHARED_SOURCE/gaudi/services/IPIConditionsSvc.h" ]]; then
     exit 1
 fi
 
+BUILD_CONTAINER_MIDAS=false
+if [[ -n "${PIONEER_GAUDI_MIDAS_SOURCE:-}" ]]; then
+    if [[ ! -f "$PIONEER_GAUDI_MIDAS_SOURCE/CMakeLists.txt" ]]; then
+        echo "[build_sidecar, ERROR] PIONEER_GAUDI_MIDAS_SOURCE must name a MIDAS source checkout" >&2
+        exit 1
+    fi
+    BUILD_CONTAINER_MIDAS=true
+    # MIDAS configures a file in its source directory, so archive a writable
+    # source snapshot rather than writing into the user's checkout.
+    mkdir -p "$ARTIFACT_DIR/midas-source"
+    if [[ ! -d "$ARTIFACT_DIR/midas-source/.git" ]]; then
+        git clone --shared --no-checkout "$PIONEER_GAUDI_MIDAS_SOURCE" "$ARTIFACT_DIR/midas-repository"
+        mv "$ARTIFACT_DIR/midas-repository/.git" "$ARTIFACT_DIR/midas-source/.git"
+        rmdir "$ARTIFACT_DIR/midas-repository"
+    fi
+    git -C "$ARTIFACT_DIR/midas-source" reset --mixed "$(git -C "$PIONEER_GAUDI_MIDAS_SOURCE" rev-parse HEAD)"
+    git -C "$PIONEER_GAUDI_MIDAS_SOURCE" archive HEAD | tar -x -C "$ARTIFACT_DIR/midas-source"
+    for dependency in mxml mjson mscb mscb/mxml mvodb midasio manalyzer; do
+        mkdir -p "$ARTIFACT_DIR/midas-source/$dependency"
+        git -C "$PIONEER_GAUDI_MIDAS_SOURCE/$dependency" archive HEAD \
+            | tar -x -C "$ARTIFACT_DIR/midas-source/$dependency"
+    done
+fi
+
 apptainer exec --cleanenv \
     --bind "$PIONEER_SOURCE_DIR:/simulation" \
     --bind "$PUBLISHER_ROOT:/publisher" \
@@ -91,6 +115,14 @@ apptainer exec --cleanenv \
         export PYTHONPATH=/software/root/install/lib:/software/gaudi/install/python:/software/venv/lib/python3.13/site-packages
         export PIONEERSYS=/simulation
         export MIDASSYS=$MIDASSYS
+        if [[ $BUILD_CONTAINER_MIDAS == true ]]; then
+            cmake -S /publisher/.artifacts/gaudi-sidecar/midas-source -B /publisher/.artifacts/gaudi-sidecar/midas-build-container \
+                -DCMAKE_INSTALL_PREFIX=/publisher/.artifacts/gaudi-sidecar/midas-install \
+                -DCMAKE_BUILD_TYPE=Release -DNO_ROOT=ON -DNO_CURL=ON -DNO_MBEDTLS=ON \
+                -DNO_MYSQL=ON -DNO_PGSQL=ON -DNO_SQLITE=ON -DNO_SSL=ON
+            cmake --build /publisher/.artifacts/gaudi-sidecar/midas-build-container --target install --parallel $JOBS
+            export MIDASSYS=/publisher/.artifacts/gaudi-sidecar/midas-install
+        fi
         # ROOT dictionaries retain the paths of the headers from which they
         # were generated. Keep this overlay below the bind-mounted artifact
         # directory so those paths remain valid in every sidecar process.
@@ -119,6 +151,7 @@ apptainer exec --cleanenv \
             -DCMAKE_INSTALL_PREFIX=/publisher/.artifacts/gaudi-sidecar/install \
             -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES=/publisher/extensions/gaudi/cmake/bootstrap.cmake \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DMidas_DIR=\"\$MIDASSYS/lib/cmake/midas\" \
             -DBUILD_MC=OFF -DBUILD_DER=OFF -DBUILD_REC=ON \
             -DBUILD_TESTBEAM=ON -DBUILD_TESTING=OFF
         cmake --build /publisher/.artifacts/gaudi-sidecar/build --parallel $JOBS \

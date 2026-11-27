@@ -79,6 +79,16 @@ fi
 
 mkdir -p "$(dirname "$SOCKET_PATH")"
 
+MIDAS_SOURCE_BIND=()
+if [[ -n "${PIONEER_GAUDI_MIDAS_SOURCE:-}" ]]; then
+    if [[ ! -f "$ARTIFACT_DIR/midas-install/lib/cmake/midas/MidasConfig.cmake" ]]; then
+        echo "[run_sidecar, ERROR] Container MIDAS is not built; rebuild the sidecar." >&2
+        exit 1
+    fi
+    MIDASSYS=/publisher/.artifacts/gaudi-sidecar/midas-install
+else
+    MIDAS_SOURCE_BIND=(--bind "$MIDASSYS:$MIDASSYS")
+fi
 export PIONEER_GAUDI_SOCKET="$SOCKET_PATH"
 apptainer exec --cleanenv \
     --env PIONEER_GAUDI_SOCKET="$SOCKET_PATH" \
@@ -89,7 +99,7 @@ apptainer exec --cleanenv \
     --env MIDASSYS="$MIDASSYS" \
     --bind "$PIONEER_SOURCE_DIR:/simulation" \
     --bind "$PUBLISHER_ROOT:/publisher" \
-    --bind "$MIDASSYS:$MIDASSYS" \
+    "${MIDAS_SOURCE_BIND[@]}" \
     --bind "$(dirname "$SOCKET_PATH"):$(dirname "$SOCKET_PATH")" \
     "${JOB_OPTIONS_BIND[@]}" \
     "$PIONEER_GAUDI_IMAGE" bash -lc '

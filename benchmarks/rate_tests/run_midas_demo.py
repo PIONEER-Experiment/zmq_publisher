@@ -153,6 +153,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--payload-bytes", type=int, default=16 * 1024)
     parser.add_argument("--rate-hz", type=float, default=100.0,
                         help="event rate for each of the four frontends")
+    parser.add_argument("--bank-mode", choices=("builder", "frontend"), default="builder")
+    parser.add_argument("--sampic-mode", choices=("periodic_readout", "time_grouping"), default="periodic_readout")
+    parser.add_argument("--hdsoc-windows", type=int, choices=range(1, 62), default=8, metavar="1..61")
+    parser.add_argument("--dummy-cut-every", type=int, default=0, help="0 disables the builder dummy selection")
     return parser.parse_args()
 
 
@@ -229,11 +233,15 @@ def main() -> int:
     for binary in binaries.values():
         if not binary.is_file():
             raise RuntimeError(f"Missing simulator binary: {binary}")
-    extension = build / "lib/libzmq_publisher_gaudi_extension.so"
-    if not extension.is_file():
-        raise RuntimeError(f"Missing Gaudi extension: {extension}")
-
     experiment = Experiment(args.midas_root, artifact)
+    if not 0 <= args.dummy_cut_every <= 1000000 or (args.bank_mode == "frontend" and args.dummy_cut_every):
+        raise ValueError("dummy cut requires builder mode and an interval in 0..1000000")
+    experiment.environment.update({
+        "ZMQ_RATE_TEST_BANK_MODE": args.bank_mode,
+        "ZMQ_RATE_TEST_SAMPIC_MODE": args.sampic_mode,
+        "ZMQ_RATE_TEST_HDSOC_WINDOWS": str(args.hdsoc_windows),
+        "ZMQ_RATE_TEST_DUMMY_CUT_EVERY": str(args.dummy_cut_every),
+    })
     experiment.initialize()
     frontends: list[Frontend] = []
     try:

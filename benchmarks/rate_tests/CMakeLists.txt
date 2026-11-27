@@ -7,6 +7,7 @@ target_include_directories(zmq_publisher_rate_frontend PRIVATE
   $ENV{MIDASSYS}/include
   $ENV{MIDASSYS}/mxml
   $ENV{MIDASSYS}/midasio
+  $ENV{MIDASSYS}/mjson
 )
 target_link_libraries(zmq_publisher_rate_frontend PRIVATE
   Threads::Threads
@@ -38,6 +39,7 @@ foreach(detector IN ITEMS sampic musip hdsoc wfd5)
     $ENV{MIDASSYS}/include
     $ENV{MIDASSYS}/mxml
     $ENV{MIDASSYS}/midasio
+    $ENV{MIDASSYS}/mjson
   )
   string(TOUPPER "${detector}" detector_upper)
   target_compile_definitions(zmq_publisher_${detector}_simulator_frontend PRIVATE

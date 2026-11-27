@@ -33,6 +33,19 @@ apptainer pull "$PIONEER_GAUDI_IMAGE" \
   docker://ghcr.io/pioneer-experiment/pioneer:latest-x86_64
 ```
 
+If the host MIDAS package exports host ROOT/Conda paths, set
+`PIONEER_GAUDI_MIDAS_SOURCE` in `scripts/environment/.env.local` to a MIDAS source
+checkout with initialized submodules. `build_sidecar.sh` archives an isolated
+writable source snapshot and builds a container-only MIDAS installation under
+`.artifacts/gaudi-sidecar/midas-install`. `run_sidecar.sh` uses that same
+installation. The host publisher/frontends still use the host `MIDASSYS`.
+No user checkout or container image is modified.
+
+The builder demo analyzes every event but publishes snapshots on a 1-second
+cadence (`publication.every-events=0`, `publication.every-ms=1000`). This prevents
+full plot serialization frequency from growing with acquisition rate. Event-
+count publication remains available for other configurations.
+
 ## Run
 
 Normally the publisher owns the sidecar lifecycle through `sidecar.launcher`
@@ -172,3 +185,10 @@ Successful products expose nanosecond timing attributes for rate studies:
 Client request-send and sidecar socket-receive overlap and must not be added
 together. The rate-test report accounts for this and reports remaining
 unattributed response wait separately.
+
+Publishing products expose sidecar cumulative profiling metadata as numeric
+attributes under `gaudi.total.algorithm-total-timing-ns.*`,
+`gaudi.total.stage-total-timing-ns.*` and `gaudi.total.processed-events`. Successful processed-bank counts use
+`gaudi.total.processed-bank-counts.<bank-name>`.
+These totals include non-publishing events; subtract snapshots to measure
+aggregate stage costs rather than profiling only expensive publication requests.

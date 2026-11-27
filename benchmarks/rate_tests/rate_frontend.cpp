@@ -111,6 +111,10 @@ INT frontend_init() {
 INT frontend_exit() { return SUCCESS; }
 
 INT begin_of_run(INT, char*) {
+    if (bm_set_cache_size(equipment[0].buffer_handle, 0, configured_write_cache_size()) != BM_SUCCESS) {
+        cm_msg(MERROR, "begin_of_run", "Cannot configure MIDAS write cache");
+        return FE_ERR_ODB;
+    }
     midas::odb settings;
     settings.connect(settings_path());
 
@@ -210,7 +214,6 @@ EQUIPMENT equipment[] = {
             "",
             "",
             FALSE,
-            configured_write_cache_size(),
         },
         read_trigger_event,
     },

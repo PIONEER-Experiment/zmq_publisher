@@ -20,10 +20,13 @@ set(ZMQ_PUBLISHER_TEST_SOURCES
 if(ZMQ_PUBLISHER_BUILD_RATE_TESTS)
   list(APPEND ZMQ_PUBLISHER_TEST_SOURCES
     musip_payload_generator_test.cpp
+    wfd5_payload_generator_test.cpp
     sampic_payload_generator_test.cpp
     synthetic_signal_test.cpp
     ${PROJECT_SOURCE_DIR}/benchmarks/rate_tests/simulators/src/musip_payload_generator.cpp
+    ${PROJECT_SOURCE_DIR}/benchmarks/rate_tests/simulators/src/wfd5_payload_generator.cpp
     ${PROJECT_SOURCE_DIR}/benchmarks/rate_tests/simulators/src/sampic_payload_generator.cpp
+    ${PROJECT_SOURCE_DIR}/benchmarks/rate_tests/simulators/src/hdsoc_payload_generator.cpp
   )
 endif()
 

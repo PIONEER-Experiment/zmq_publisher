@@ -179,6 +179,16 @@ ProcessResult GaudiProcessor::process() {
                         value.get<std::int64_t>());
                 }
             }
+            for (const auto& key : {"algorithm-total-timing-ns", "stage-total-timing-ns", "processed-bank-counts"}) {
+                const auto totals = metadata.value(key, nlohmann::json::object());
+                for (const auto& [name, value] : totals.items()) {
+                    if (value.is_number_integer()) message.set_numeric_attribute(
+                        std::string("gaudi.total.") + key + "." + name,
+                        value.get<std::int64_t>());
+                }
+            }
+            if (metadata.contains("processed-events")) message.set_numeric_attribute(
+                "gaudi.total.processed-events", metadata.at("processed-events").get<std::uint64_t>());
             output.push_back(std::move(message));
         }
     }

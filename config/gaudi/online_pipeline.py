@@ -2,7 +2,8 @@
 
 MIDAS events from all frontends may coexist in one buffer. PIMidasDecoder
 dispatches each bank to the first tool whose CanDecode() accepts its prefix:
-SAMPIC SD/SH/ST/SC/SG/SV, MUSIP Hddd, HDSoC HD/HT, and WFD5 CR.
+SAMPIC BD/BC/BS/BT or standalone SD/SH/ST/SC, MUSIP Hddd,
+HDSoC HB/HC/HS or standalone HD/HT, and WFD5 CR.
 """
 
 from pathlib import Path
@@ -52,6 +53,10 @@ analysis_stages = [
     ),
     PIAOnlineAtarSampicFeatures(
         "AtarSampicFeatures",
+        FrontendBoardsPerCrate=2,
+        SamplePeriodNanoseconds=0.3125,
+        NegativePolarity=True,
+        ConstantFraction=0.5,
         Channels=256,
         StripsPerLayer=32,
         Layers=8,
@@ -63,11 +68,11 @@ analysis_stages = [
 # and the transient-store path consumed by PIAOnlineOutput.
 publication_stages = [
     PublicationStage(
-        algorithm=PIAOnlineSampicWaveforms("SampicWaveforms"),
+        algorithm=PIAOnlineSampicWaveforms("SampicWaveforms", SamplePeriodNanoseconds=0.3125),
         output="/Event/OnlineDqmSampicWaveforms",
     ),
     PublicationStage(
-        algorithm=PIAOnlineHDSocWaveforms("HDSocWaveforms"),
+        algorithm=PIAOnlineHDSocWaveforms("HDSocWaveforms", SamplePeriodNanoseconds=2.0),
         output="/Event/OnlineDqmHDSocWaveforms",
     ),
     PublicationStage(
@@ -134,8 +139,8 @@ publication_stages = [
         algorithm=PIAOnlineAtarSampicChargeVsAmplitude(
             "AtarSampicChargeVsAmplitude",
             XBins=64,
-            XMin=-0.5,
-            XMax=0.0,
+            XMin=0.0,
+            XMax=0.5,
             YBins=64,
             YMin=0.0,
             YMax=15.0,
@@ -150,8 +155,8 @@ publication_stages = [
             XMin=0.0,
             XMax=256.0,
             YBins=64,
-            YMin=-0.5,
-            YMax=0.0,
+            YMin=0.0,
+            YMax=0.5,
             RollingEvents=1000,
         ),
         output="/Event/OnlineDqmAtarSampicAmplitudeByChannel",

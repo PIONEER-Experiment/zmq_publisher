@@ -1,4 +1,5 @@
 #include "detector_payload_generator.h"
+#include "simulator_bank_format.h"
 
 #include "mfe.h"
 #include "midas.h"
@@ -60,6 +61,7 @@ static_assert(sizeof(TimingRecord) == 40);
 
 std::unique_ptr<zmq_publisher::benchmarks::DetectorPayloadGenerator> generator;
 std::vector<zmq_publisher::benchmarks::DetectorBank> banks;
+std::vector<std::vector<zmq_publisher::benchmarks::DetectorBank>> replay_pool;
 std::chrono::microseconds polling_interval{1000};
 std::chrono::steady_clock::time_point last_poll;
 std::chrono::microseconds flush_interval{1000};
@@ -69,32 +71,52 @@ std::uint64_t maximum_events = 0;
 std::size_t requested_payload_bytes = 0;
 std::size_t generated_payload_bytes = 0;
 
+bool banks_fit(const std::vector<zmq_publisher::benchmarks::DetectorBank>& candidate) {
+    size_t bytes = 8 + 12 + sizeof(TimingRecord);
+    for (const auto& bank : candidate) {
+        const auto padded = (bank.bytes.size() + 7) & ~size_t(7);
+        if (padded > size_t(max_event_size) || bytes > size_t(max_event_size) - padded)
+            return false;
+        bytes += padded;
+        if (bytes > size_t(max_event_size) - 12)
+            return false;
+        bytes += 12;
+    }
+    return bytes <= size_t(max_event_size);
+}
+
 INT configured_write_cache_size() {
     const char* value = std::getenv("ZMQ_RATE_TEST_WRITE_CACHE_BYTES");
-    if (value == nullptr) return 0;
+    if (value == nullptr)
+        return 0;
     char* end = nullptr;
     const auto parsed = std::strtol(value, &end, 10);
-    if (end == value || *end != '\0' || parsed < 0 || parsed > INT_MAX) return 0;
+    if (end == value || *end != '\0' || parsed < 0 || parsed > INT_MAX)
+        return 0;
     return static_cast<INT>(parsed);
 }
 
 INT configured_flush_interval_us() {
     const char* value = std::getenv("ZMQ_RATE_TEST_FLUSH_INTERVAL_US");
-    if (value == nullptr) return 1000;
+    if (value == nullptr)
+        return 1000;
     char* end = nullptr;
     const auto parsed = std::strtol(value, &end, 10);
-    if (end == value || *end != '\0' || parsed < -1 || parsed > INT_MAX) return 1000;
+    if (end == value || *end != '\0' || parsed < -1 || parsed > INT_MAX)
+        return 1000;
     return static_cast<INT>(parsed);
 }
 
 std::uint64_t monotonic_nanoseconds() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count());
+                                          std::chrono::steady_clock::now().time_since_epoch())
+                                          .count());
 }
 
 std::uint64_t realtime_nanoseconds() {
     return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::system_clock::now().time_since_epoch()).count());
+                                          std::chrono::system_clock::now().time_since_epoch())
+                                          .count());
 }
 
 std::string equipment_name() {
@@ -103,15 +125,18 @@ std::string equipment_name() {
     return name;
 }
 
-std::string settings_path() {
-    return "/Equipment/" + equipment_name() + "/Settings";
-}
+std::string settings_path() { return "/Equipment/" + equipment_name() + "/Settings"; }
 
-}  // namespace
+} // namespace
 
 INT frontend_init() {
     frontend_index = get_frontend_index();
-    generator = zmq_publisher::benchmarks::make_detector_payload_generator();
+    try {
+        generator = zmq_publisher::benchmarks::make_detector_payload_generator();
+    } catch (const std::exception& exception) {
+        cm_msg(MERROR, "frontend_init", "Invalid simulator configuration: %s", exception.what());
+        return FE_ERR_ODB;
+    }
     midas::odb settings = {
         {"Payload Bytes", 1024},
         {"Polling Interval (us)", 1000},
@@ -130,13 +155,17 @@ INT frontend_exit() {
 }
 
 INT begin_of_run(INT, char*) {
+    if (bm_set_cache_size(equipment[0].buffer_handle, 0, configured_write_cache_size()) != BM_SUCCESS) {
+        cm_msg(MERROR, "begin_of_run", "Cannot configure MIDAS write cache");
+        return FE_ERR_ODB;
+    }
     midas::odb settings;
     settings.connect(settings_path());
     requested_payload_bytes = static_cast<std::size_t>(settings["Payload Bytes"]);
     const auto interval_us = static_cast<int>(settings["Polling Interval (us)"]);
     maximum_events = static_cast<std::uint64_t>(settings["Maximum Events"]);
     if (requested_payload_bytes == 0 || requested_payload_bytes + sizeof(TimingRecord) + 512U >
-            static_cast<std::size_t>(max_event_size)) {
+                                            static_cast<std::size_t>(max_event_size)) {
         cm_msg(MERROR, "begin_of_run", "Invalid payload size: %zu", requested_payload_bytes);
         return FE_ERR_ODB;
     }
@@ -145,22 +174,32 @@ INT begin_of_run(INT, char*) {
         return FE_ERR_ODB;
     }
     try {
+        replay_pool.clear();
         banks = generator->generate(requested_payload_bytes, 0);
+        const auto pool_size = zmq_publisher::benchmarks::wire::number("ZMQ_RATE_TEST_REPLAY_POOL", 0, 64);
+        for (unsigned i = 1; i <= pool_size; ++i) {
+            auto cached = generator->generate(requested_payload_bytes, i);
+            if (!banks_fit(cached)) throw std::runtime_error("Replay banks exceed max_event_size");
+            replay_pool.push_back(std::move(cached));
+        }
+        if (pool_size) cm_msg(MINFO, "simulator", "Benchmark replay pool: %u events; detector timestamps and cycle IDs repeat", pool_size);
     } catch (const std::exception& exception) {
         cm_msg(MERROR, "begin_of_run", "Payload generation failed: %s", exception.what());
         return FE_ERR_ODB;
     }
+    if (!banks_fit(banks)) {
+        cm_msg(MERROR, "simulator", "Generated banks exceed max_event_size");
+        return FE_ERR_ODB;
+    }
     generated_payload_bytes = 0;
-    for (const auto& bank : banks) generated_payload_bytes += bank.bytes.size();
+    for (const auto& bank : banks)
+        generated_payload_bytes += bank.bytes.size();
     polling_interval = std::chrono::microseconds(interval_us);
     last_poll = std::chrono::steady_clock::now();
     sequence = 0;
-    cm_msg(MINFO,
-           "begin_of_run",
+    cm_msg(MINFO, "begin_of_run",
            "%s simulator requested %zu bytes, generated %zu bytes at %d us intervals",
-           generator->detector_name().data(),
-           requested_payload_bytes,
-           generated_payload_bytes,
+           generator->detector_name().data(), requested_payload_bytes, generated_payload_bytes,
            interval_us);
     return SUCCESS;
 }
@@ -171,10 +210,12 @@ INT resume_run(INT, char*) { return SUCCESS; }
 INT frontend_loop() { return SUCCESS; }
 
 INT poll_event(INT, INT, BOOL test) {
-    if (maximum_events != 0 && sequence >= maximum_events) return FALSE;
+    if (maximum_events != 0 && sequence >= maximum_events)
+        return FALSE;
     const auto now = std::chrono::steady_clock::now();
     if (polling_interval.count() == 0 || now - last_poll >= polling_interval) {
-        if (!test) last_poll = now;
+        if (!test)
+            last_poll = now;
         return TRUE;
     }
     return FALSE;
@@ -192,13 +233,19 @@ INT read_trigger_event(char* event, INT) {
 
     const auto event_sequence = ++sequence;
     try {
-        banks = generator->generate(requested_payload_bytes, event_sequence);
+        if (replay_pool.empty()) banks = generator->generate(requested_payload_bytes, event_sequence);
     } catch (const std::exception& exception) {
         cm_msg(MERROR, "read_trigger_event", "Payload generation failed: %s", exception.what());
         return 0;
     }
+    const auto& emitted = replay_pool.empty() ? banks : replay_pool[(event_sequence - 1) % replay_pool.size()];
+    if (!banks_fit(emitted)) {
+        cm_msg(MERROR, "simulator", "Generated banks exceed max_event_size");
+        return 0;
+    }
     generated_payload_bytes = 0;
-    for (const auto& bank : banks) generated_payload_bytes += bank.bytes.size();
+    for (const auto& bank : emitted)
+        generated_payload_bytes += bank.bytes.size();
 
     TimingRecord timing;
     timing.sequence = event_sequence;
@@ -212,7 +259,7 @@ INT read_trigger_event(char* event, INT) {
     std::memcpy(timing_data, &timing, sizeof(timing));
     bk_close(event, static_cast<char*>(timing_data) + sizeof(timing));
 
-    for (const auto& bank : banks) {
+    for (const auto& bank : emitted) {
         void* bank_data = nullptr;
         bk_create(event, bank.name.data(), TID_BYTE, &bank_data);
         std::memcpy(bank_data, bank.bytes.data(), bank.bytes.size());
@@ -225,9 +272,24 @@ EQUIPMENT equipment[] = {
     {
         PIONEER_EQUIPMENT_NAME,
         {
-            42, 0, "SYSTEM", EQ_POLLED, 0, "MIDAS", TRUE, RO_RUNNING,
-            100, 0, 0, TRUE, "", "", "", "", "", FALSE,
-            configured_write_cache_size(),
+            42,
+            0,
+            "SYSTEM",
+            EQ_POLLED,
+            0,
+            "MIDAS",
+            TRUE,
+            RO_RUNNING,
+            100,
+            0,
+            0,
+            TRUE,
+            "",
+            "",
+            "",
+            "",
+            "",
+            FALSE,
         },
         read_trigger_event,
     },

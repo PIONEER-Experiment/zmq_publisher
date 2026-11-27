@@ -1,5 +1,6 @@
 #include "wfd5_payload_generator.h"
 #include "synthetic_signal.h"
+#include "simulator_bank_format.h"
 
 #include <algorithm>
 #include <bit>
@@ -55,6 +56,12 @@ void append_samples(
 
 }  // namespace
 
+Wfd5PayloadGenerator::Wfd5PayloadGenerator()
+    : Wfd5PayloadGenerator(wire::number("ZMQ_RATE_TEST_WFD5_SAMPLES", 0, 131064)) {}
+Wfd5PayloadGenerator::Wfd5PayloadGenerator(unsigned samples) : samples_(samples) {
+    if (samples && (samples % 8 || samples > 131064))
+        throw std::invalid_argument("WFD5 samples must be a multiple of 8 in 8..131064");
+}
 std::string_view Wfd5PayloadGenerator::detector_name() const noexcept {
     return "wfd5";
 }
@@ -66,7 +73,8 @@ std::vector<DetectorBank> Wfd5PayloadGenerator::generate(
         (requested_payload_bytes + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t),
         kFixedWords + kWaveformHeaderWords + 2);
     const auto desired_sample_words = requested_words - kFixedWords - kWaveformHeaderWords;
-    const auto waveform_count = std::max<std::size_t>(
+    const auto waveform_count = samples_ ? std::max<std::size_t>(1,
+        (requested_words - kFixedWords) / (kWaveformHeaderWords + samples_ / 4)) : std::max<std::size_t>(
         1, (desired_sample_words + 2 * kMaximumWaveformUnits - 1) /
                (2 * kMaximumWaveformUnits));
     if (waveform_count > 0xfff) {
@@ -83,6 +91,8 @@ std::vector<DetectorBank> Wfd5PayloadGenerator::generate(
         units += additional_units;
         remaining_words -= additional_units * 2;
     }
+
+    if (samples_) std::fill(waveform_units.begin(), waveform_units.end(), samples_ / 8);
 
     const auto total_words = kFixedWords + kWaveformHeaderWords * waveform_count +
         2 * [&] {

@@ -1,5 +1,6 @@
 #include "sampic_payload_generator.h"
 #include "synthetic_signal.h"
+#include "simulator_bank_format.h"
 
 #include <algorithm>
 #include <array>
@@ -13,124 +14,23 @@
 namespace zmq_publisher::benchmarks {
 namespace {
 
-#pragma pack(push, 1)
-struct HitHeader {
-    std::int32_t fe_board_index;
-    std::int32_t channel;
-    std::int32_t hit_number;
-    std::int32_t sampic_index;
-    std::int32_t channel_index;
-    std::int32_t data_size;
-    std::int32_t inl_corrected;
-    std::int32_t adc_corrected;
-    std::int32_t residual_pedestal_corrected;
-    std::int32_t cell_info;
-    std::int32_t first_cell_physical_index;
-};
-
-struct HitScalars {
-    std::int32_t raw_tot_value;
-    float tot_value_ns;
-    float amplitude;
-    float baseline;
-    float peak;
-    float time_index;
-    double time_instant_ns;
-    float time_amplitude;
-    double first_cell_timestamp_ns;
-};
-
-struct EventTiming {
-    std::uint64_t fe_timestamp_ns;
-    std::uint32_t nhits;
-    std::uint32_t nparents;
-    std::uint32_t sp_prepare_us_sum;
-    std::uint32_t sp_read_us_sum;
-    std::uint32_t sp_decode_us_sum;
-    std::uint32_t sp_total_us_sum;
-    std::uint32_t sp_prepare_us_max;
-    std::uint32_t sp_read_us_max;
-    std::uint32_t sp_decode_us_max;
-    std::uint32_t sp_total_us_max;
-    std::uint32_t sp_acq_retry_max;
-    std::uint32_t sp_acq_retry_sum;
-};
-
-struct CollectorTiming {
-    std::uint64_t collector_timestamp_ns;
-    std::uint32_t n_events;
-    std::uint32_t total_hits;
-    std::uint32_t wait_us;
-    std::uint32_t group_build_us;
-    std::uint32_t finalize_us;
-    std::uint32_t total_us;
-};
-
-struct HitMetadataHeader {
-    std::uint16_t format_version;
-    std::uint16_t record_size;
-    std::uint32_t hit_count;
-};
-
-struct HitMetadata {
-    std::uint16_t sampic_data_header;
-    std::int32_t first_trigger_position_cell;
-    std::int32_t trigger_position_cell;
-    double physical_cell0_timestamp_ns;
-    std::int32_t sampic_timestamp_a;
-    std::int32_t sampic_timestamp_b;
-    std::uint64_t fpga_timestamp;
-    std::int32_t adc_counter_latched_at_end_of_conversion;
-    std::int32_t start_of_adc_ramp;
-    std::uint64_t trigger_position_mask;
-    std::int32_t time_physical_index;
-};
-
-struct TriggerGroup {
-    std::uint32_t fpga_trigger_id;
-    std::uint32_t external_trigger_id;
-    std::uint32_t trigger_index_in_sampic_event;
-    std::uint32_t assigned_hits;
-    std::uint32_t ambiguous_hits;
-    double trigger_timestamp_ns;
-    double hit_reference_timestamp_ns;
-};
-
-struct VendorTrigger {
-    std::uint32_t fpga_trigger_id;
-    std::uint32_t external_trigger_id;
-    std::uint16_t spill_number;
-    std::uint16_t raw_extra_word;
-    double trigger_timestamp_ns;
-};
-#pragma pack(pop)
-
-static_assert(sizeof(HitHeader) + 64 * sizeof(float) + sizeof(HitScalars) == 344);
-static_assert(sizeof(EventTiming) == 56);
-static_assert(sizeof(CollectorTiming) == 32);
-static_assert(sizeof(HitMetadata) == 54);
-static_assert(sizeof(TriggerGroup) == 36);
-static_assert(sizeof(VendorTrigger) == 20);
-
-template <typename Value>
-void append(std::vector<std::byte>& output, const Value& value) {
-    const auto old_size = output.size();
-    output.resize(old_size + sizeof(Value));
-    std::memcpy(output.data() + old_size, &value, sizeof(Value));
-}
-
 SampicSimulationMode mode_from_environment() {
     const char* value = std::getenv("ZMQ_RATE_TEST_SAMPIC_MODE");
-    if (value == nullptr || std::string_view(value) == "time_grouping") {
+    if (value == nullptr || std::string_view(value) == "periodic_readout") {
+        return SampicSimulationMode::periodic_readout;
+    }
+    if (std::string_view(value) == "time_grouping") {
         return SampicSimulationMode::time_grouping;
     }
     const std::string_view mode(value);
-    if (mode == "default") return SampicSimulationMode::default_grouping;
-    if (mode == "external_gated_trigger") return SampicSimulationMode::external_gated_trigger;
-    if (mode == "vendor_passthrough") return SampicSimulationMode::vendor_passthrough;
-    throw std::invalid_argument(
-        "ZMQ_RATE_TEST_SAMPIC_MODE must be default, time_grouping, "
-        "external_gated_trigger, or vendor_passthrough");
+    if (mode == "default")
+        return SampicSimulationMode::default_grouping;
+    if (mode == "external_gated_trigger")
+        return SampicSimulationMode::external_gated_trigger;
+    if (mode == "vendor_passthrough")
+        return SampicSimulationMode::vendor_passthrough;
+    throw std::invalid_argument("ZMQ_RATE_TEST_SAMPIC_MODE must be default, time_grouping, "
+                                "external_gated_trigger, or vendor_passthrough");
 }
 
 bool dqm_mode_from_environment() {
@@ -145,9 +45,8 @@ struct OnlineAtarHit {
     double charge_fraction;
 };
 
-std::vector<OnlineAtarHit> generate_online_atar_time_group(
-    std::uint64_t sequence,
-    std::size_t maximum_hits) {
+std::vector<OnlineAtarHit> generate_online_atar_time_group(std::uint64_t sequence,
+                                                           std::size_t maximum_hits) {
     constexpr int layers = 8;
     constexpr int strips = 32;
     // One frontend/MIDAS event represents one completed hardware time group.
@@ -168,71 +67,61 @@ std::vector<OnlineAtarHit> generate_online_atar_time_group(
 
     std::vector<OnlineAtarHit> hits;
     hits.reserve(maximum_hits);
-    const auto add_track = [&](
-        int first_layer,
-        int last_layer,
-        double x_at_first,
-        double y_at_first,
-        double x_slope,
-        double y_slope,
-        double group_time) {
-        if (hits.size() >= maximum_hits) return;
+    const auto add_track = [&](int first_layer, int last_layer, double x_at_first,
+                               double y_at_first, double x_slope, double y_slope,
+                               double group_time) {
+        if (hits.size() >= maximum_hits)
+            return;
         const auto direction = first_layer <= last_layer ? 1 : -1;
         for (auto layer = first_layer;; layer += direction) {
             const auto depth = static_cast<double>(layer - first_layer);
-            const auto coordinate = layer % 2 == 0
-                ? x_at_first + x_slope * depth
-                : y_at_first + y_slope * depth;
-            const auto central_strip = std::clamp(
-                static_cast<int>(std::lround(coordinate)), 0, strips - 1);
+            const auto coordinate =
+                layer % 2 == 0 ? x_at_first + x_slope * depth : y_at_first + y_slope * depth;
+            const auto central_strip =
+                std::clamp(static_cast<int>(std::lround(coordinate)), 0, strips - 1);
             const auto neighbor_direction = coordinate >= central_strip ? 1 : -1;
             hits.push_back({
                 layer,
                 central_strip,
-                timestamp_base + group_time +
-                    std::abs(depth) * 0.8,
+                timestamp_base + group_time + std::abs(depth) * 0.8,
                 1.0,
             });
-            const auto neighbor_strip = std::clamp(
-                central_strip + neighbor_direction, 0, strips - 1);
+            const auto neighbor_strip =
+                std::clamp(central_strip + neighbor_direction, 0, strips - 1);
             if (hits.size() < maximum_hits && neighbor_strip != central_strip) {
                 hits.push_back({
                     layer,
                     neighbor_strip,
-                    timestamp_base + group_time +
-                        std::abs(depth) * 0.8 + 0.15,
+                    timestamp_base + group_time + std::abs(depth) * 0.8 + 0.15,
                     0.32,
                 });
             }
-            if (hits.size() >= maximum_hits || layer == last_layer) break;
+            if (hits.size() >= maximum_hits || layer == last_layer)
+                break;
         }
     };
 
     // Build a coherent chain geometry, then emit only this record's phase.
     const auto muon_direction = SyntheticSignal::uniform(seed + 6U) < 0.5 ? -1 : 1;
     const auto muon_stop_layer = std::clamp(
-        pion_stop_layer + muon_direction *
-            (1 + static_cast<int>(2.0 * SyntheticSignal::uniform(seed + 7U))),
-        0,
-        layers - 1);
+        pion_stop_layer +
+            muon_direction * (1 + static_cast<int>(2.0 * SyntheticSignal::uniform(seed + 7U))),
+        0, layers - 1);
     const auto muon_x_slope = SyntheticSignal::noise(seed + 8U, 0.65);
     const auto muon_y_slope = SyntheticSignal::noise(seed + 9U, 0.65);
     const auto muon_depth = static_cast<double>(muon_stop_layer - pion_stop_layer);
     const auto positron_x0 = pion_x_stop + muon_x_slope * muon_depth;
     const auto positron_y0 = pion_y_stop + muon_y_slope * muon_depth;
-    const auto positron_exit_layer = SyntheticSignal::uniform(seed + 10U) < 0.5
-        ? 0
-        : layers - 1;
+    const auto positron_exit_layer = SyntheticSignal::uniform(seed + 10U) < 0.5 ? 0 : layers - 1;
     const auto positron_time = 2'200.0 + SyntheticSignal::noise(seed + 13U, 180.0);
 
     if (phase == 0) {
         // An incoming pion ranges out in the target.
-        add_track(0, pion_stop_layer, pion_x0, pion_y0,
-                  pion_x_slope, pion_y_slope, 0.0);
+        add_track(0, pion_stop_layer, pion_x0, pion_y0, pion_x_slope, pion_y_slope, 0.0);
     } else if (phase == 1) {
         // The short muon group starts at the generated pion stopping point.
-        add_track(pion_stop_layer, muon_stop_layer, pion_x_stop, pion_y_stop,
-                  muon_x_slope, muon_y_slope, 28.0);
+        add_track(pion_stop_layer, muon_stop_layer, pion_x_stop, pion_y_stop, muon_x_slope,
+                  muon_y_slope, 28.0);
     } else {
         // The later positron group starts at the generated muon stopping point.
         add_track(muon_stop_layer, positron_exit_layer, positron_x0, positron_y0,
@@ -243,186 +132,202 @@ std::vector<OnlineAtarHit> generate_online_atar_time_group(
     // Occasional coincident activity belongs to the same hardware time group.
     if (hits.size() < maximum_hits && SyntheticSignal::uniform(seed + 14U) < 0.12) {
         const auto group_time = phase == 0 ? 0.0 : (phase == 1 ? 28.0 : positron_time);
-        add_track(0, layers - 1,
-                  4.0 + 24.0 * SyntheticSignal::uniform(seed + 15U),
+        add_track(0, layers - 1, 4.0 + 24.0 * SyntheticSignal::uniform(seed + 15U),
                   4.0 + 24.0 * SyntheticSignal::uniform(seed + 16U),
                   SyntheticSignal::noise(seed + 17U, 0.45),
-                  SyntheticSignal::noise(seed + 18U, 0.45),
-                  group_time);
+                  SyntheticSignal::noise(seed + 18U, 0.45), group_time);
     }
-    if (hits.size() > maximum_hits) hits.resize(maximum_hits);
+    if (hits.size() > maximum_hits)
+        hits.resize(maximum_hits);
     return hits;
 }
 
-}  // namespace
+} // namespace
 
 SampicPayloadGenerator::SampicPayloadGenerator()
-    : mode_(mode_from_environment()), online_dqm_mode_(dqm_mode_from_environment()) {}
-
+    : SampicPayloadGenerator(mode_from_environment(), dqm_mode_from_environment(),
+                             wire::builder_mode(),
+                             wire::number("ZMQ_RATE_TEST_DUMMY_CUT_EVERY", 0, 1000000),
+                             wire::number("ZMQ_RATE_TEST_SAMPIC_GROUPS", 3, 1000)) {}
 SampicPayloadGenerator::SampicPayloadGenerator(SampicSimulationMode mode)
     : SampicPayloadGenerator(mode, false) {}
-
-SampicPayloadGenerator::SampicPayloadGenerator(
-    SampicSimulationMode mode, bool online_dqm_mode)
-    : mode_(mode), online_dqm_mode_(online_dqm_mode) {}
-
-std::string_view SampicPayloadGenerator::detector_name() const noexcept {
-    return "sampic";
+SampicPayloadGenerator::SampicPayloadGenerator(SampicSimulationMode mode, bool online_dqm_mode,
+                                               bool builder_mode, unsigned dummy_every, unsigned periodic_groups)
+    : mode_(mode), online_dqm_mode_(online_dqm_mode), builder_mode_(builder_mode),
+      dummy_every_(dummy_every), periodic_groups_(periodic_groups) {
+    if (!periodic_groups || periodic_groups > 1000)
+        throw std::invalid_argument("SAMPIC periodic groups must be in 1..1000");
+    if (mode == SampicSimulationMode::vendor_passthrough)
+        throw std::invalid_argument("Vendor raw transport is not simulated; use periodic_readout, "
+                                    "time_grouping, default or external_gated_trigger");
+    if (!builder_mode && dummy_every)
+        throw std::invalid_argument("Dummy selection requires builder mode");
 }
-
-std::vector<DetectorBank> SampicPayloadGenerator::generate(
-    std::size_t requested_payload_bytes,
-    std::uint64_t sequence) const {
-    constexpr std::size_t hit_bytes =
-        sizeof(HitHeader) + 64 * sizeof(float) + sizeof(HitScalars);
-    const auto maximum_hit_count =
-        std::max<std::size_t>(1, requested_payload_bytes / hit_bytes);
-    const auto online_hits = online_dqm_mode_
-        ? generate_online_atar_time_group(sequence, maximum_hit_count)
-        : std::vector<OnlineAtarHit>{};
-    const auto hit_count = online_dqm_mode_ ? online_hits.size() : maximum_hit_count;
-
-    DetectorBank data{{'S', 'D', '0', '0', '\0'}, {}};
-    DetectorBank metadata{{'S', 'H', '0', '0', '\0'}, {}};
-    data.bytes.reserve(hit_count * hit_bytes);
-    if (mode_ != SampicSimulationMode::default_grouping) {
-        metadata.bytes.reserve(sizeof(HitMetadataHeader) + hit_count * sizeof(HitMetadata));
-        append(metadata.bytes, HitMetadataHeader{
-            1,
-            static_cast<std::uint16_t>(sizeof(HitMetadata)),
-            static_cast<std::uint32_t>(hit_count),
+std::string_view SampicPayloadGenerator::detector_name() const noexcept { return "sampic"; }
+std::vector<DetectorBank> SampicPayloadGenerator::generate(std::size_t requested_payload_bytes,
+                                                           uint64_t sequence) const {
+    using namespace wire;
+    const auto capacity =
+        std::clamp<std::size_t>(requested_payload_bytes / (builder_mode_ ? 188 : 186), 1, 40000);
+    std::vector<OnlineAtarHit> hits;
+    if (online_dqm_mode_) {
+        if (mode_ == SampicSimulationMode::periodic_readout) {
+            // A readout window may contain several hardware-time groups.
+            for (unsigned phase = 0; phase < periodic_groups_ && hits.size() < capacity; ++phase) {
+                auto group = generate_online_atar_time_group(sequence * periodic_groups_ + phase + 1,
+                                                             capacity - hits.size());
+                hits.insert(hits.end(), group.begin(), group.end());
+            }
+        } else
+            hits = generate_online_atar_time_group(sequence, capacity);
+    } else
+        for (size_t i = 0; i < capacity; ++i)
+            hits.push_back({int(i % 8), int(i % 32), double(sequence) * 10000 + double(i % 8), 1});
+    const bool rejected = builder_mode_ && dummy_every_ && sequence && sequence % dummy_every_ == 0;
+    const auto kept = rejected ? 0 : hits.size();
+    uint64_t start = sequence * 1000000, end = start + 1000000;
+    if (mode_ == SampicSimulationMode::time_grouping && !hits.empty()) {
+        const auto first = std::min_element(hits.begin(), hits.end(), [](const auto& a, const auto& b) {
+            return a.time_nanoseconds < b.time_nanoseconds;
         });
+        start = static_cast<uint64_t>(std::floor(first->time_nanoseconds));
+        end = start + 20; // Hardware-time group, not the host readout interval.
     }
-    for (std::size_t index = 0; index < hit_count; ++index) {
-        const auto layer = online_dqm_mode_ ? online_hits[index].layer : index % 8;
-        const auto strip = online_dqm_mode_
-            ? online_hits[index].strip
-            : static_cast<int>(index % 32);
-        const auto global_channel = static_cast<int>(layer * 32 + strip);
-        const auto board = online_dqm_mode_ ? global_channel / 64 : 0;
-        const auto local_channel = online_dqm_mode_ ? global_channel % 64
-                                                    : static_cast<int>(index % 256);
-        const HitHeader header{
-            board,
-            local_channel,
-            static_cast<std::int32_t>(index),
-            local_channel / 16,
-            local_channel % 16,
-            64,
-            1,
-            1,
-            1,
-            static_cast<std::int32_t>(index % 64),
-            static_cast<std::int32_t>(index % 64),
-        };
-        append(data.bytes, header);
-        std::array<float, 64> waveform{};
-        const auto signal_seed = SyntheticSignal::seed(0x53414d504943ULL, sequence, index);
-        const auto onset = 17.0 + SyntheticSignal::trigger_jitter(signal_seed, 1.25);
-        const auto rise_time = 0.9 + 0.4 * SyntheticSignal::uniform(signal_seed + 1U);
-        const auto decay_time = 6.0 + 2.5 * SyntheticSignal::uniform(signal_seed + 2U);
-        const auto charge_sharing = online_dqm_mode_
-            ? online_hits[index].charge_fraction
-            : 1.0;
-        const auto amplitude = online_dqm_mode_
-            ? std::clamp(
-                  charge_sharing *
-                      (0.22 + SyntheticSignal::noise(signal_seed + 3U, 0.025)),
-                  0.025,
-                  0.35)
-            : 60.0 + 180.0 * SyntheticSignal::uniform(signal_seed + 3U);
-        const auto baseline = online_dqm_mode_
-            ? 0.70 + SyntheticSignal::noise(signal_seed + 4U, 0.012) : 0.0;
-        for (std::size_t sample = 0; sample < waveform.size(); ++sample) {
-            const auto noise = SyntheticSignal::noise(
-                SyntheticSignal::seed(0x53414d504943ULL, sequence, index, sample),
-                online_dqm_mode_ ? 0.004 : 3.0);
-            const auto pulse = SyntheticSignal::double_exponential_pulse(
-                sample, onset, rise_time, decay_time, amplitude);
-            waveform[sample] = static_cast<float>(baseline + noise +
-                (online_dqm_mode_ ? -pulse : pulse));
-        }
-        append(data.bytes, waveform);
-        append(data.bytes, HitScalars{
-            10, 1.0F, static_cast<float>(online_dqm_mode_ ? -amplitude : amplitude),
-            static_cast<float>(baseline),
-            static_cast<float>(online_dqm_mode_ ? baseline - amplitude : amplitude),
-            static_cast<float>(onset),
-            online_dqm_mode_ ? online_hits[index].time_nanoseconds
-                             : static_cast<double>(sequence),
-            static_cast<float>(online_dqm_mode_ ? -amplitude : amplitude),
-            online_dqm_mode_ ? online_hits[index].time_nanoseconds
-                             : static_cast<double>(sequence),
-        });
-        if (mode_ != SampicSimulationMode::default_grouping) {
-            append(metadata.bytes, HitMetadata{
-                0xA501,
-                static_cast<std::int32_t>((index + 8) % 64),
-                static_cast<std::int32_t>((index + 16) % 64),
-                static_cast<double>(sequence) * 1000.0,
-                static_cast<std::int32_t>(sequence & 0x7fffffffU),
-                static_cast<std::int32_t>((sequence + index) & 0x7fffffffU),
-                sequence * 64U + index,
-                static_cast<std::int32_t>(1000 + index),
-                static_cast<std::int32_t>(2000 + index),
-                std::uint64_t{1} << (index % 64),
-                static_cast<std::int32_t>(index % 64),
-            });
-        }
-    }
-
-    DetectorBank timing{{'S', 'T', '0', '0', '\0'}, {}};
-    append(timing.bytes, EventTiming{
-        sequence, static_cast<std::uint32_t>(hit_count), 1,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-    });
-    std::vector<DetectorBank> banks;
-    banks.reserve(4);
-    banks.emplace_back(std::move(data));
-    if (mode_ != SampicSimulationMode::default_grouping) {
-        banks.emplace_back(std::move(metadata));
-    }
-    banks.emplace_back(std::move(timing));
-
-    if (mode_ == SampicSimulationMode::default_grouping ||
-        mode_ == SampicSimulationMode::time_grouping) {
-        DetectorBank collector{{'S', 'C', '0', '0', '\0'}, {}};
-        append(collector.bytes, CollectorTiming{
-            sequence * 1000U,
-            1,
-            static_cast<std::uint32_t>(hit_count),
-            2,
-            3,
-            1,
-            6,
-        });
-        banks.emplace_back(std::move(collector));
-    } else if (mode_ == SampicSimulationMode::external_gated_trigger) {
-        DetectorBank trigger_group{{'S', 'G', '0', '0', '\0'}, {}};
-        append(trigger_group.bytes, TriggerGroup{
-            static_cast<std::uint32_t>(sequence),
-            static_cast<std::uint32_t>(sequence + 10'000U),
-            0,
-            static_cast<std::uint32_t>(hit_count),
-            0,
-            static_cast<double>(sequence) * 1000.0,
-            static_cast<double>(sequence) * 1000.0 + 4.0,
-        });
-        banks.emplace_back(std::move(trigger_group));
+    DetectorBank data{{'B', 'D', '0', '0', '\0'}, {}}, metadata{{'S', 'H', '0', '0', '\0'}, {}};
+    if (builder_mode_) {
+        SBuilder h;
+        h.hits = kept;
+        h.start = start;
+        h.end = end;
+        append(data.bytes, h);
     } else {
-        DetectorBank vendor_triggers{{'S', 'V', '0', '0', '\0'}, {}};
-        constexpr std::uint32_t trigger_count = 1;
-        append(vendor_triggers.bytes, trigger_count);
-        append(vendor_triggers.bytes, VendorTrigger{
-            static_cast<std::uint32_t>(sequence),
-            static_cast<std::uint32_t>(sequence + 10'000U),
-            static_cast<std::uint16_t>(sequence % 65536U),
-            0,
-            static_cast<double>(sequence) * 1000.0,
-        });
-        banks.emplace_back(std::move(vendor_triggers));
+        data.name = {'S', 'D', '0', '0', '\0'};
+        SData h;
+        h.hits = kept;
+        append(data.bytes, h);
+        SMetadataHeader m;
+        m.hits = kept;
+        append(metadata.bytes, m);
+    }
+    std::array<uint64_t, 2> per_crate{};
+    for (size_t i = 0; i < hits.size(); ++i) {
+        const auto& hit = hits[i];
+        const int global = hit.layer * 32 + hit.strip;
+        // Two crates, each with two 64-channel FEBs.
+        const uint16_t crate = global / 128;
+        ++per_crate[crate];
+        if (rejected)
+            continue;
+        SHit record;
+        record.board = (global % 128) / 64;
+        record.channel = global % 64;
+        record.hit = i;
+        record.sampic = record.channel / 16;
+        record.channel_index = record.channel % 16;
+        record.cell = i % 64;
+        record.first_cell = i % 64;
+        record.timestamp_ns = hit.time_nanoseconds;
+        const auto seed = SyntheticSignal::seed(0x53414d504943ULL, sequence, i);
+        const auto onset = 17 + SyntheticSignal::trigger_jitter(seed, 1.25);
+        const auto amplitude = std::clamp(
+            hit.charge_fraction * (0.22 + SyntheticSignal::noise(seed + 3, 0.025)), 0.025, 0.35);
+        const auto baseline = 0.70 + SyntheticSignal::noise(seed + 4, 0.012);
+        for (size_t sample = 0; sample < 64; ++sample) {
+            const auto pulse =
+                SyntheticSignal::double_exponential_pulse(sample, onset, 1.0, 7.0, amplitude);
+            const auto volts =
+                baseline - pulse +
+                SyntheticSignal::noise(
+                    SyntheticSignal::seed(0x53414d504943ULL, sequence, i, sample), 0.004);
+            record.waveform[sample] = std::lround(volts * 10000); // Corrected SDC1 units: 0.1 mV.
+        }
+        SMetadata m;
+        m.physical_cell0_ns = hit.time_nanoseconds - 0.125;
+        m.timestamp_a = sequence & 0x7fffffff;
+        m.timestamp_b = m.timestamp_a;
+        m.fpga = sequence * 64 + i;
+        m.mask = uint64_t(1) << (i % 64);
+        if (builder_mode_) {
+            append(data.bytes, crate);
+            append(data.bytes, record);
+            append(data.bytes, m);
+        } else { // Standalone mode uses a single crate, with four FEBs.
+            record.board = global / 64;
+            append(data.bytes, record);
+            append(metadata.bytes, m);
+        }
+    }
+    std::vector<DetectorBank> banks;
+    banks.push_back(std::move(data));
+    if (builder_mode_) {
+        SCollector c;
+        c.cycle = sequence;
+        c.start = start;
+        c.input_events = 2;
+        c.input_hits = hits.size();
+        c.output_hits = kept;
+        c.selected = !rejected;
+        c.rejected = rejected;
+        DetectorBank bc{{'B', 'C', '0', '0', '\0'}, {}};
+        append(bc.bytes, c);
+        banks.push_back(std::move(bc));
+        SSelectionHeader h;
+        h.cycle = sequence;
+        DetectorBank bs{{'B', 'S', '0', '0', '\0'}, {}};
+        append(bs.bytes, h);
+        Cut topology;
+        std::strcpy(topology.id, "topology");
+        topology.priority = 100;
+        append(bs.bytes, topology);
+        Cut dummy;
+        std::strcpy(dummy.id, "dummy");
+        dummy.enabled = dummy_every_ != 0;
+        dummy.priority = 200;
+        dummy.evaluated = dummy.enabled;
+        dummy.modified = rejected;
+        dummy.input = dummy.enabled ? hits.size() : 0;
+        dummy.removed = rejected ? hits.size() : 0;
+        append(bs.bytes, dummy);
+        banks.push_back(std::move(bs));
+        for (unsigned crate = 0; crate < 2; ++crate) {
+            STiming timing;
+            timing.cycle = sequence;
+            timing.hits = per_crate[crate];
+            timing.first = sequence;
+            timing.last = sequence;
+            DetectorBank bt{{'B', 'T', '0', char('0' + crate), '\0'}, {}};
+            append(bt.bytes, timing);
+            banks.push_back(std::move(bt));
+        }
+    } else {
+        banks.push_back(std::move(metadata));
+        DetectorBank st{{'S', 'T', '0', '0', '\0'}, {}};
+        append(st.bytes, uint64_t(start));
+        append(st.bytes, uint32_t(kept));
+        append(st.bytes, uint32_t(1));
+        for (unsigned i = 0; i < 10; ++i)
+            append(st.bytes, uint32_t(0));
+        banks.push_back(std::move(st));
+        DetectorBank sc{{'S', 'C', '0', '0', '\0'}, {}};
+        append(sc.bytes, uint64_t(start));
+        append(sc.bytes, uint32_t(1));
+        append(sc.bytes, uint32_t(kept));
+        for (unsigned i = 0; i < 4; ++i)
+            append(sc.bytes, uint32_t(0));
+        if (mode_ != SampicSimulationMode::external_gated_trigger)
+            banks.push_back(std::move(sc));
+        if (mode_ == SampicSimulationMode::external_gated_trigger) {
+            DetectorBank sg{{'S', 'G', '0', '0', '\0'}, {}};
+            append(sg.bytes, uint32_t(sequence));
+            append(sg.bytes, uint32_t(sequence + 10000));
+            append(sg.bytes, uint32_t(0));
+            append(sg.bytes, uint32_t(kept));
+            append(sg.bytes, uint32_t(0));
+            append(sg.bytes, double(start));
+            append(sg.bytes, double(start));
+            banks.push_back(std::move(sg));
+        }
     }
     return banks;
 }
-
-}  // namespace zmq_publisher::benchmarks
+} // namespace zmq_publisher::benchmarks
