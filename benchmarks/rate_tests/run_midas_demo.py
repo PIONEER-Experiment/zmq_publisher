@@ -105,7 +105,7 @@ class Experiment:
                 stale.unlink(missing_ok=True)
             for name in (".ODB_SIZE.TXT", ".SHM_HOST.TXT", ".SHM_TYPE.TXT"):
                 (self.directory / name).unlink(missing_ok=True)
-            self.run("odbinit", "-e", EXPERIMENT, "-s", "64MB")
+            self.run("odbinit", "-e", EXPERIMENT, "-s", "256MiB")
             snapshot = self.directory / ".ODB.SHM"
             magic = b""
             if snapshot.is_file():

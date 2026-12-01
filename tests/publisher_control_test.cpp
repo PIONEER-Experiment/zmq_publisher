@@ -1,11 +1,16 @@
 #include "zmq_publisher/extensions/gaudi/control/publisher_control.h"
 #include <arpa/inet.h>
 #include <atomic>
+#include <cstdlib>
 #include <catch2/catch_test_macros.hpp>
 #include <sys/socket.h>
 #include <unistd.h>
 using zmq_publisher::gaudi::PublisherControl;
 namespace {
+std::string control_password() {
+    const auto* value=std::getenv("PIONEER_DQM_CONTROL_PASSWORD");
+    return value?value:"pioneer";
+}
 std::string request(int port, const std::string &method, const std::string &path,
                     const std::string &body = {}, const std::string &extra = {},
                     const std::string &host = {}) {
@@ -41,7 +46,7 @@ TEST_CASE("Publisher controls are local, authenticated and queued for safe proce
     REQUIRE(start != std::string::npos);
     start += 13;
     auto token = page.substr(start, page.find('\'', start) - start);
-    const auto auth = "X-Publisher-Control: " + token + "\r\n";
+    const auto auth = "X-Publisher-Control: " + token + "\r\nX-DQM-Password: "+control_password()+"\r\nX-DQM-Confirmed: true\r\n";
     CHECK(request(server.port(), "POST", "/api/reset", "{}").find("403 Response") !=
           std::string::npos);
     CHECK(request(server.port(), "GET", "/", {}, {}, "evil.invalid").find("403 Response") !=
@@ -77,4 +82,25 @@ TEST_CASE("Publisher controls are local, authenticated and queued for safe proce
     REQUIRE(request(server.port(), "POST", "/api/catalog", "{}", auth).find("202 Response") !=
             std::string::npos);
     CHECK(server.take().at("action") == "catalog");
+}
+
+TEST_CASE("Control mutations require password and explicit confirmation even with a legacy page token") {
+    PublisherControl server(0);
+    CHECK(request(server.port(),"POST","/api/reset","{}","X-DQM-Password: "+control_password()+"-incorrect\r\nX-DQM-Confirmed: true\r\n").find("403 Response")!=std::string::npos);
+    CHECK(request(server.port(),"POST","/api/reset","{}","X-DQM-Password: "+control_password()+"\r\n").find("400 Response")!=std::string::npos);
+    CHECK_FALSE(server.pending());
+    const std::string auth="X-DQM-Password: "+control_password()+"\r\nX-DQM-Confirmed: true\r\n";
+    REQUIRE(request(server.port(),"POST","/api/plot",R"({"target":"histogram:example","configuration":{"bins":64,"minimum":0,"maximum":1}})",auth).find("202 Response")!=std::string::npos);
+    auto command=server.take(); CHECK(command.at("action")=="configure-plot"); CHECK(command.at("configuration").at("bins")==64);
+    CHECK(request(server.port(),"POST","/api/catalog","{}").find("202 Response")!=std::string::npos);
+}
+
+TEST_CASE("Grouped plot settings accept one shared patch and reject ambiguous selections") {
+    PublisherControl server(0);
+    const std::string auth="X-DQM-Password: "+control_password()+"\r\nX-DQM-Confirmed: true\r\n";
+    REQUIRE(request(server.port(),"POST","/api/plot",R"({"targets":["histogram:one","histogram:two"],"configuration":{"bins":64}})",auth).find("202 Response")!=std::string::npos);
+    const auto command=server.take();CHECK(command.at("targets").size()==2);CHECK(command.at("configuration").size()==1);
+    CHECK(request(server.port(),"POST","/api/plot",R"({"targets":[],"configuration":{"bins":64}})",auth).find("400 Response")!=std::string::npos);
+    CHECK(request(server.port(),"POST","/api/plot",R"({"targets":["histogram:one"],"target":"histogram:two","configuration":{"bins":64}})",auth).find("400 Response")!=std::string::npos);
+    CHECK_FALSE(server.pending());
 }

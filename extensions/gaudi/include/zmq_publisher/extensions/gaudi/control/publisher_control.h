@@ -32,6 +32,7 @@ class PublisherControl {
     nlohmann::json state_ = nlohmann::json::object();
     std::function<void()> wakeup_;
     std::string token_;
+    std::string password_;
     std::uint64_t next_id_ = 1;
 };
 } // namespace zmq_publisher::gaudi

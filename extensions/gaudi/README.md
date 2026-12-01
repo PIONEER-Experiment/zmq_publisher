@@ -206,24 +206,30 @@ Open **http://127.0.0.1:8090/** on the publisher host. The demo enables it by
 default. Omit `control.port` (or use zero) to disable HTTP; automatic run reset
 still defaults on. Use a different port for another instance. For remote use,
 forward this loopback port through SSH. The panel cannot bind to a public
-interface; writes require the per-instance page token and same-origin requests.
-No write API is added to the gateway or MIDAS dashboard.
+interface. The DQM custom Pipeline controls tab now reaches this service through
+the gateway. Every mutation requires `X-DQM-Password` (default `pioneer`) and
+`X-DQM-Confirmed: true`, including writes from the legacy standalone panel.
+Override the password using `PIONEER_DQM_CONTROL_PASSWORD` on both processes.
+The browser never persists the password. Direct browser origins remain restricted
+to the publisher itself; gateway forwarding is a loopback server request.
 
 Supported live controls are publication cadence (`every-ms` / `every-events`),
-`reset-on-run`, and manual histogram reset. Changes are queued and acknowledged
+`reset-on-run`, manual histogram reset, and registered source plot configuration. Changes are queued and acknowledged
 only after the publisher applies them between processing batches. At least one
 publication trigger must stay enabled. Reset works while the DAQ is stopped.
 The toggle lasts for this publisher session; use the JSON setting to change its
-startup default. Geometry, sampling period, algorithm selection, binning, and
-calibration configuration still require a pipeline restart.
+startup default. Geometry, sampling period, algorithm selection and calibration
+configuration still require a pipeline restart.
 
 MIDAS START (priority 100) and STOP (priority 900) create ordered barriers after
 all previously received data, including draining available MIDAS events at STOP.
 The receiver dependency must support optional transition callbacks. An attached
 publisher also loads the current run's ODB before processing its queued data.
 STOP forces a final publication and leaves it visible. With the default policy,
-START resets histogram counts and ATAR accumulators/history before new-run data;
-pause/resume do not reset. Turning the policy off accumulates across runs.
+Gaudi clears histogram counts and ATAR accumulators/history after sending that
+final response. It does not send an empty snapshot to replace the completed run.
+START invalidates retained views/baselines before new-run data; pause/resume and
+logger subruns do not reset. Turning the policy off accumulates across runs.
 Manual reset uses the same operation. Booked histogram axes remain unchanged;
 unbooked adaptive-range calibration samples are cleared. Histogram handles stay
 valid and slot-local pending fills are drained before resetting ROOT objects.
@@ -232,7 +238,7 @@ The sidecar tags products with a process-instance/reset-generation epoch and
 emits `pioneer-dqm-reset-v1`. The gateway clears retained monitoring views and
 histogram baselines on a newer epoch and rejects older-generation snapshots.
 All components must be updated together for the control protocol (request flag
-2) and `IPIMidasOnlineSvc` interface v3. A reset affects the monitoring namespace
+2) and `IPIMidasOnlineSvc` interface v5 and `IPIOnlineHistogramSvc` interface v4. A reset affects the monitoring namespace
 served by this gateway; use separate gateways for independent pipelines.
 
 ### Selecting histograms and publication modes
@@ -262,3 +268,27 @@ The operator API supports `POST /api/reset` with `{"targets":["histogram:PATH",
 registration, and `GET /api/targets` reads its cached list. Writes require the
 page token as before. Command receipts are bounded and identified individually,
 so catalog refreshes cannot hide a failed operator command.
+
+### Live source plot configuration
+
+`POST /api/plot` accepts `{"target":"histogram:PATH","configuration":{"bins":64,
+"minimum":0,"maximum":1}}` (plus the password/confirmation headers). Catalog
+entries expose `configuration` only for supported plots; other entries use null.
+The command is validated and applied by Gaudi between events. Applying settings
+resets that target, increments its generation, and publishes a scoped reset marker
+and updated histogram snapshot. Other plots retain their counts. No previous
+samples are rebinned or recovered. Rejected configurations leave the plot unchanged.
+
+Supported settings: ROOT 1D bins/ranges (1..4096 bins); ATAR 2D X/Y bins and
+ranges (at most 1048576 cells), rolling-event limits (0 = cumulative); multiplicity
+bins/overflow limit (2..4096); baseline/noise long/recent/history-bin windows
+(at most 10000 bins, minimum 1 ms resolution, maximum one day).
+Settings persist across runs for this process, and restart reloads job defaults.
+The read-only catalog endpoint requires no password or confirmation.
+
+Grouped plot controls use one searchable detector/path tree for resets and
+settings. Compatible selections share an editor; only edited fields are sent.
+Mixed plot types can reset together but cannot share settings. Pulse-integral
+bounds offer fixed limits or a fresh sample-based calibration with independent
+lower/upper sigma widths (for example minus 2 sigma/plus 1 sigma). Other plots
+retain their data. Batch controls support 4096 targets with a 1 MiB payload.

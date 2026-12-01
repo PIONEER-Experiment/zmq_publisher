@@ -1,6 +1,8 @@
 #include "zmq_publisher/extensions/gaudi/control/publisher_control.h"
 #include "control_page.h"
 #include <algorithm>
+#include <cstdlib>
+#include <cmath>
 #include <arpa/inet.h>
 #include <array>
 #include <cctype>
@@ -15,6 +17,9 @@
 #include <unordered_map>
 namespace zmq_publisher::gaudi {
 PublisherControl::PublisherControl(int port) : port_(port) {
+    const auto* password=std::getenv("PIONEER_DQM_CONTROL_PASSWORD");
+    password_=password?password:"pioneer";
+    if(password_.empty()) throw std::invalid_argument("DQM control password cannot be empty");
     std::random_device random;
     std::ostringstream token;
     for (int i = 0; i < 8; ++i)
@@ -182,19 +187,23 @@ void PublisherControl::handle(int fd) {
         return;
     }
     if (method != "POST" ||
-        (path != "/api/settings" && path != "/api/reset" && path != "/api/catalog")) {
+        (path != "/api/settings" && path != "/api/reset" && path != "/api/catalog" && path != "/api/plot")) {
         reply(404, R"({"error":"Unknown endpoint"})");
         return;
     }
-    if (headers["x-publisher-control"] != token_) {
-        reply(403, R"({"error":"Missing publisher control token"})");
-        return;
+    if (path != "/api/catalog") {
+        const auto supplied=headers["x-dqm-password"];
+        unsigned difference=supplied.size() ^ password_.size();
+        for(std::size_t i=0;i<password_.size();++i)
+            difference |= (i<supplied.size()?static_cast<unsigned char>(supplied[i]):0) ^ static_cast<unsigned char>(password_[i]);
+        if(difference) {reply(403,R"({"error":"Incorrect control password"})");return;}
+        if(headers["x-dqm-confirmed"]!="true") {reply(400,R"({"error":"Confirm that this change affects other clients"})");return;}
     }
     try {
         if (headers.count("transfer-encoding"))
             throw std::invalid_argument("Chunked requests are not supported");
         const auto length = std::stoul(headers.at("content-length"));
-        if (length > 65536)
+        if (length > 1048576)
             throw std::invalid_argument("Request too large");
         std::string body = request.substr(end + 4);
         while (body.size() < length) {
@@ -210,13 +219,22 @@ void PublisherControl::handle(int fd) {
             if (!command.empty())
                 throw std::invalid_argument("Catalog accepts no parameters");
             command["action"] = "catalog";
+        } else if (path == "/api/plot") {
+            if(command.size()!=2 || !command.contains("configuration") || !command["configuration"].is_object() || command["configuration"].empty() ||
+               (!command.contains("target") && !command.contains("targets"))) throw std::invalid_argument("Expected selected targets and settings");
+            if(command.contains("targets")) {
+                const auto& targets=command["targets"];
+                if(!targets.is_array() || targets.empty() || targets.size()>4096) throw std::invalid_argument("Choose 1..4096 plots");
+                for(const auto& target:targets) if(!target.is_string() || target.get<std::string>().empty()) throw std::invalid_argument("Plot IDs must be strings");
+            } else if(!command["target"].is_string()) throw std::invalid_argument("Plot ID must be a string");
+            command["action"]="configure-plot";
         } else if (path == "/api/reset") {
             if (!command.empty()) {
                 if (command.size() != 1 || !command.contains("targets") ||
                     !command["targets"].is_array() || command["targets"].empty() ||
-                    command["targets"].size() > 512)
+                    command["targets"].size() > 4096)
                     throw std::invalid_argument(
-                        "Choose 1..512 reset targets, or omit targets to reset all");
+                        "Choose 1..4096 reset targets, or omit targets to reset all");
                 for (const auto &id : command["targets"])
                     if (!id.is_string() || id.get<std::string>().empty())
                         throw std::invalid_argument("Reset target IDs must be strings");

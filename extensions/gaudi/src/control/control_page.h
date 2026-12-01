@@ -18,7 +18,7 @@ constexpr auto control_page = R"HTML(<!doctype html>
 <label class="field">Publication mode <select id="mode"><option value="time">Time interval</option><option value="events">Event count</option><option value="either">Whichever comes first</option></select></label>
 <label class="field" id="interval-field">Time between publications (ms) <input type="number" id="interval" min="1" max="3600000" required value="1000"></label>
 <label class="field" id="events-field" hidden>MIDAS events between publications <input type="number" id="events" min="1" max="1000000000" required value="1000" disabled></label>
-<label class="reset-policy"><input type="checkbox" id="reset"> Reset histograms and monitoring history when a new run starts</label>
+<label class="reset-policy"><input type="checkbox" id="reset"> Reset accumulators after a completed run (preserve final displayed snapshot)</label>
 <div class="actions"><button class="primary" type="submit">Apply settings</button><small id="settings-summary"></small></div>
 </form></section>
 <section><div class="section-heading"><h2 style="margin:0">Reset histograms</h2><button id="refresh" type="button">Refresh list</button></div>
@@ -26,7 +26,7 @@ constexpr auto control_page = R"HTML(<!doctype html>
 <div class="target-tools"><input type="search" id="search" aria-label="Search reset targets" placeholder="Search by detector, channel or name…"><span id="selection-count" class="muted">None selected</span></div>
 <div id="targets" class="targets" role="group" aria-label="Reset targets"><div class="empty">Loading registered histograms…</div></div>
 <div class="actions"><button id="selected" class="primary" type="button" disabled>Reset selected</button><button id="clear-selection" type="button">Clear selection</button><button id="manual" type="button">Reset all</button></div>
-<p class="muted" style="margin-bottom:0">Stopping a run preserves its final results. Automatic reset occurs at the next run start.</p>
+<p class="muted" style="margin-bottom:0">Stopping a run preserves its final results. Accumulators reset after the final snapshot is sent; the next run starts a new monitoring epoch.</p>
 </section>
 <details><summary>Connection details</summary><dl><dt>Control address</dt><dd id="address"></dd><dt>Monitoring epoch</dt><dd id="epoch">—</dd><dt>Pending commands</dt><dd id="pending-count">0</dd></dl></details>
 <script>
@@ -35,7 +35,7 @@ let initialized=false,dirty=false,pending=null,targets=[],selected=new Set(),cat
 function feedback(text,error=false){$('feedback').hidden=!text;$('feedback').textContent=text;$('feedback').classList.toggle('error',error);}
 function modeFields(){const mode=$('mode').value;for(const [name,show] of [['interval',mode!=='events'],['events',mode!=='time']]){$(name+'-field').hidden=!show;$(name).disabled=!show;}}
 $('mode').onchange=modeFields;$('settings').addEventListener('input',()=>dirty=true);$('address').textContent=location.origin;
-async function post(path,body){const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Publisher-Control':token},body:JSON.stringify(body)});const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v.id;}
+async function post(path,body){let password='';if(path!=='/api/catalog'){if(!confirm('This change affects all clients and may clear monitoring counts. Continue?'))throw Error('Change cancelled');password=prompt('Control password')||'';if(!password)throw Error('Password is required');}const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-Publisher-Control':token,'X-DQM-Password':password,'X-DQM-Confirmed':'true'},body:JSON.stringify(body)});const v=await r.json();if(!r.ok)throw Error(v.error||'Request failed');return v.id;}
 async function command(path,body,message){try{pending={id:await post(path,body),message};feedback('Applying changes…');}catch(e){feedback(e.message,true);}}
 $('settings').onsubmit=e=>{e.preventDefault();const mode=$('mode').value;command('/api/settings',{'every-ms':mode==='events'?0:Number($('interval').value),'every-events':mode==='time'?0:Number($('events').value),'reset-on-run':$('reset').checked},'Settings applied');dirty=false;};
 function selectionCount(){$('selection-count').textContent=selected.size?selected.size+' selected':'None selected';$('selected').disabled=!selected.size;}
